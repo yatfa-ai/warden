@@ -14,6 +14,7 @@ import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { requestAlertPermission } from '@/lib/desktopAlerts';
 import { useAttentionDesktopAlerts, useSetAttentionDesktopAlerts, useAttentionStates, useSetAttentionStates } from '@/lib/uiStore';
+import { useFeatures } from '@/lib/appConfigHooks';
 import { SettingsSection } from '../SettingsSection';
 import { ConfigResetToDefaultButton } from '../rows/ResetToDefaultButton';
 import { WriteOnlySecretField } from '../rows/WriteOnlySecretField';
@@ -67,6 +68,14 @@ export function NotificationsSection(props: NotificationsSectionProps) {
   const setAttentionDesktopAlerts = useSetAttentionDesktopAlerts();
   const attentionStates = useAttentionStates();
   const setAttentionStates = useSetAttentionStates();
+  // WARDEN-2226: the Observer-events toast toggle belongs to the Observer, and the
+  // desktop-alert and webhook-push channels carry Attention's alerts — each is shown
+  // only while its experimental feature is on. The in-app toast toggles for chat
+  // operations, errors and successes are terminal core and always show.
+  const { observer: observerOn, attention: attentionOn, tokenBudget: tokenBudgetOn } = useFeatures();
+  // The desktop-alert and webhook-push channels carry Attention's alerts AND the
+  // token-budget breach alert, so they are shown while either feature is on.
+  const alertsOn = attentionOn || tokenBudgetOn;
 
   return (
     <SettingsSection title="Notifications" className={hidden ? 'hidden' : undefined}>
@@ -129,24 +138,28 @@ export function NotificationsSection(props: NotificationsSectionProps) {
           <p className="text-xs text-muted-foreground">Success toast notifications</p>
         </div>
 
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-2">
-            <Switch
-              id="notifyObserver"
-              checked={config.notifyObserver}
-              onCheckedChange={(v) => setConfig({ ...config, notifyObserver: v })}
-            />
-            <Label htmlFor="notifyObserver" className="cursor-pointer">
-              Observer events
-            </Label>
-            <ConfigResetToDefaultButton label="Observer events toasts" path="notifyObserver" config={config} setConfig={setConfig} />
+        {observerOn && (
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <Switch
+                id="notifyObserver"
+                checked={config.notifyObserver}
+                onCheckedChange={(v) => setConfig({ ...config, notifyObserver: v })}
+              />
+              <Label htmlFor="notifyObserver" className="cursor-pointer">
+                Observer events
+              </Label>
+              <ConfigResetToDefaultButton label="Observer events toasts" path="notifyObserver" config={config} setConfig={setConfig} />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Observer connection timeout and gate prompt notifications
+            </p>
           </div>
-          <p className="text-xs text-muted-foreground">
-            Observer connection timeout and gate prompt notifications
-          </p>
-        </div>
+        )}
       </div>
 
+      {alertsOn && (
+        <>
       {/* WARDEN-1276 note: Channel 2 (the client desktop-alert block below) and
           the webhook "Attention" push row deliberately carry NO per-row reset
           affordance. WARDEN-1274 is in flight against exactly those rows —
@@ -194,7 +207,7 @@ export function NotificationsSection(props: NotificationsSectionProps) {
             </Label>
           </div>
           <p className="text-xs text-muted-foreground">
-            Show an OS notification when a chat you’re <strong>watching</strong> matches one of your patterns, or when your <strong>token budget</strong> is breached — while you’re in another app. Clicking it focuses Warden. Your OS will ask for permission when you turn this on.
+            Show an OS notification when {attentionOn && <>a chat you’re <strong>watching</strong> matches one of your patterns</>}{attentionOn && tokenBudgetOn && ', or when '}{tokenBudgetOn && <>your <strong>token budget</strong> is breached</>} — while you’re in another app. Clicking it focuses Warden. Your OS will ask for permission when you turn this on.
           </p>
         </div>
 
@@ -209,34 +222,36 @@ export function NotificationsSection(props: NotificationsSectionProps) {
             text (a passing suite's "0 errors" line classified as erroring
             while a real crash read idle), so their buckets and their knobs
             are gone. */}
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap gap-x-4 gap-y-2">
-            {([
-              { k: 'stuck', label: 'Stuck', hint: 'repeating-output loops' },
-              // WARDEN-575: the POSITIVE "finished" state — a recently-working
-              // agent going idle. Surfaces the green Finished section. (Its done
-              // desktop ping went with WARDEN-1274: active→idle is inferred from
-              // pane text, so a crash back to a prompt read as a success.)
-              { k: 'done', label: 'Finished', hint: 'agent completed a task' },
-            ] as const).map(({ k, label, hint }) => (
-              <div key={k} className="flex items-center gap-2">
-                <Switch
-                  id={`attention-state-${k}`}
-                  checked={attentionStates[k] !== false}
-                  onCheckedChange={(v) => setAttentionStates({ ...attentionStates, [k]: v })}
-                />
-                <Label htmlFor={`attention-state-${k}`} className="cursor-pointer leading-tight">
-                  {label}
-                  <span className="block text-[10px] text-muted-foreground font-normal">{hint}</span>
-                </Label>
-              </div>
-            ))}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Which agent pane states appear in the Attention badge and rundown. Turn a noisy one off without losing the others.
-          </p>
+        {attentionOn && (
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              {([
+                { k: 'stuck', label: 'Stuck', hint: 'repeating-output loops' },
+                // WARDEN-575: the POSITIVE "finished" state — a recently-working
+                // agent going idle. Surfaces the green Finished section. (Its done
+                // desktop ping went with WARDEN-1274: active→idle is inferred from
+                // pane text, so a crash back to a prompt read as a success.)
+                { k: 'done', label: 'Finished', hint: 'agent completed a task' },
+              ] as const).map(({ k, label, hint }) => (
+                <div key={k} className="flex items-center gap-2">
+                  <Switch
+                    id={`attention-state-${k}`}
+                    checked={attentionStates[k] !== false}
+                    onCheckedChange={(v) => setAttentionStates({ ...attentionStates, [k]: v })}
+                  />
+                  <Label htmlFor={`attention-state-${k}`} className="cursor-pointer leading-tight">
+                    {label}
+                    <span className="block text-[10px] text-muted-foreground font-normal">{hint}</span>
+                  </Label>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Which agent pane states appear in the Attention badge and rundown. Turn a noisy one off without losing the others.
+            </p>
 
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Channel 3 of 3 — Webhook "push" delivery channel (WARDEN-555). A THIRD
@@ -319,6 +334,7 @@ export function NotificationsSection(props: NotificationsSectionProps) {
         <div className="flex flex-col gap-2">
           <span className="text-sm font-medium">Which alerts to push</span>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {tokenBudgetOn && (
             <div className="flex items-center gap-2">
               <Switch
                 id="webhookAlertBudget"
@@ -331,9 +347,11 @@ export function NotificationsSection(props: NotificationsSectionProps) {
               </Label>
               <ConfigResetToDefaultButton label="Token budget push alerts" path="webhookAlertBudget" config={config} setConfig={setConfig} />
             </div>
+            )}
             {/* WARDEN-575: the POSITIVE "finished" push — a recently-working
                 agent going idle, or a container genuinely ending. Non-
                 alarming; the missing positive half of the alert loop. */}
+            {attentionOn && (
             <div className="flex items-center gap-2">
               <Switch
                 id="webhookAlertDone"
@@ -346,9 +364,10 @@ export function NotificationsSection(props: NotificationsSectionProps) {
               </Label>
               <ConfigResetToDefaultButton label="Finished push alerts" path="webhookAlertDone" config={config} setConfig={setConfig} />
             </div>
+            )}
           </div>
           <p className="text-xs text-muted-foreground">
-            Budget alerts fire once per crossing of your token-spend threshold. Finished alerts fire once when an agent’s container ends.
+            {tokenBudgetOn && 'Budget alerts fire once per crossing of your token-spend threshold.'}{tokenBudgetOn && attentionOn && ' '}{attentionOn && 'Finished alerts fire once when an agent’s container ends.'}
           </p>
         </div>
 
@@ -391,6 +410,8 @@ export function NotificationsSection(props: NotificationsSectionProps) {
           )}
         </div>
       </div>
+        </>
+      )}
     </SettingsSection>
   );
 }

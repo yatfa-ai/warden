@@ -75,6 +75,16 @@ export function selectConfirmDestructiveActions(cfg: AppConfig | null | undefine
   return cfg?.confirmDestructiveActions ?? true;
 }
 
+/**
+ * WARDEN-2226 — the experimental-feature switches (Settings → Experimental). The
+ * RAW map off the body: complete `{ id: boolean }` from the server, absent until
+ * config loads. Normalization (all-off default, only `=== true` is on) is composed
+ * in appConfigHooks.ts so this module keeps its no-imports contract.
+ */
+export function selectExperimentalFeaturesRaw(cfg: AppConfig | null | undefined): unknown {
+  return cfg?.experimentalFeatures;
+}
+
 /** WARDEN-37 — show the host tag in pane headers. Defaults TRUE (before config loads / key absent). */
 export function selectShowHostTags(cfg: AppConfig | null | undefined): boolean {
   return cfg?.showHostTags ?? true;

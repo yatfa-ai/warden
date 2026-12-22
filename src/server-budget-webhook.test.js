@@ -77,6 +77,7 @@ before(async () => {
   fs.writeFileSync(path.join(wardenDir, 'config.json'), JSON.stringify({
     hosts: [],
     tokenBudgetEnabled: true,
+    experimentalFeatures: { tokenBudget: true },
     tokenBudgetThresholdTokens: FLEET_THRESHOLD,
     tokenBudgetPerSessionThresholdTokens: PER_SESSION_THRESHOLD,
     tokenBudgetWindowHours: 24,

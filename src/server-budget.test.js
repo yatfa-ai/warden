@@ -67,6 +67,7 @@ describe('/api/budget + tickBudget integration (real server.js)', () => {
     fs.writeFileSync(path.join(wardenDir, 'config.json'), JSON.stringify({
       hosts: [],
       tokenBudgetEnabled: true,
+      experimentalFeatures: { tokenBudget: true },
       tokenBudgetThresholdTokens: 2_000_000,
       tokenBudgetPerSessionThresholdTokens: 1_000_000,
       tokenBudgetWindowHours: 24,

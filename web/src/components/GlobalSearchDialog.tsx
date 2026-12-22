@@ -24,6 +24,7 @@ import { claimLatest, supersedeInFlight } from '@/lib/latestOnly';
 import { fetchBounded, readErrorBody } from '@/lib/api';
 import { formatTimestamp } from '@/lib/formatTimestamp';
 import { useOpenPanes, useTimestampFormat } from '@/lib/uiStore';
+import { useFeature } from '@/lib/appConfigHooks';
 import { getFeatureUsageSampler } from '@/lib/featureUsageTelemetry';
 import { parseUnsearchedPanes, formatUnsearchedPanes, type UnsearchedPane } from '@/lib/unsearchedPanes';
 import { Loader2Icon, SearchIcon } from 'lucide-react';
@@ -173,7 +174,13 @@ export function GlobalSearchDialog({ open, onClose, onFocusPane, onJumpToMatch, 
   // must be wired DEFAULTS→GET→frontend→PUT→guard end-to-end or it silently
   // no-ops; dialog-local state is the trap-free default). Defaults OFF so the
   // history fetch never fires and behavior is byte-for-byte identical to today.
-  const [includeSessions, setIncludeSessions] = useState(false);
+  const [includeSessionsChecked, setIncludeSessions] = useState(false);
+  // WARDEN-2226: the past-conversations leg belongs to the Claude session resume
+  // experimental feature. With it off the checkbox is not rendered and the leg can
+  // never run (so /api/claude-sessions-search is never called), whatever the
+  // dialog-local state says.
+  const claudeResumeOn = useFeature('claudeResume');
+  const includeSessions = claudeResumeOn && includeSessionsChecked;
   const [sessionResults, setSessionResults] = useState<SessionSearchResult[]>([]);
   const [sessionSearching, setSessionSearching] = useState(false);
   // WARDEN-1938: hosts the server could not search, when the fleet's answer is
@@ -396,16 +403,18 @@ export function GlobalSearchDialog({ open, onClose, onFocusPane, onJumpToMatch, 
         {/* Opt-in "Past conversations" leg (WARDEN-719). The shadcn Checkbox +
             Label primitives (WARDEN-68 — no raw <input type=checkbox>). Defaults
             OFF; dialog-local state, reset on close — never persisted (WARDEN-115). */}
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id="global-search-include-sessions"
-            checked={includeSessions}
-            onCheckedChange={(checked) => setIncludeSessions(checked === true)}
-          />
-          <Label htmlFor="global-search-include-sessions" className="text-xs text-muted-foreground cursor-pointer">
-            Also search past conversations — fleet-wide, slower
-          </Label>
-        </div>
+        {claudeResumeOn && (
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="global-search-include-sessions"
+              checked={includeSessions}
+              onCheckedChange={(checked) => setIncludeSessions(checked === true)}
+            />
+            <Label htmlFor="global-search-include-sessions" className="text-xs text-muted-foreground cursor-pointer">
+              Also search past conversations — fleet-wide, slower
+            </Label>
+          </div>
+        )}
 
         {error && <p className="text-xs text-destructive">{error}</p>}
 

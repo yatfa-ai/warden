@@ -14,14 +14,17 @@ You've got AI agents working for you — planning, coding, reviewing, researchin
 
 ## What warden does
 
-warden is a **dashboard for your AI agents**. One window, every agent visible, full control.
+warden is a **terminal for your agents**. One window, every agent's terminal open side by side, full control.
 
-- **See everything at once.** Every agent's live output in its own pane — side by side, real-time. No more terminal switching.
+- **Many terminals in one window.** Every agent's live output in its own pane — side by side, real-time. Expand one to fill the window, restore the grid, group panes into tabs. No more terminal switching.
 - **Type directly into any agent.** Click a pane, type. It's a real terminal — your keystrokes go straight to the agent, exactly like being in its session.
-- **Know when something needs you.** A badge pulses on any pane that has new output while you're looking elsewhere. Never miss an agent that's stuck or waiting for your input.
-- **Manage agents across machines.** Your agents run on different servers? No problem. warden connects to all of them over SSH. Build server, CI box, local machine — all in one view.
-- **Spawn new agents.** Need a fresh Claude Code session in a project directory? Two clicks — it's running in a persistent tmux session that survives warden restarting.
-- **Resume past sessions.** Pick from your Claude Code history — every conversation you've ever had, on any machine. Click to resume. The agent picks up right where you left off.
+- **Know where the output is.** A badge appears on any pane that has new output while you're looking elsewhere.
+- **Manage agents across machines.** Your agents run on different servers? No problem. warden connects to all of them over SSH. Build server, CI box, local machine — all in one sidebar. Pick a host, open a terminal on it.
+- **Paste images.** Paste an image into a terminal — including one running inside Docker — and the agent gets it.
+- **Search.** Search inside a terminal's scrollback, or across every open terminal from the header.
+- **Spawn new sessions.** Need a shell on a host? Two clicks — it's running in a persistent tmux session that survives warden restarting.
+
+Everything else is **off by default**. Settings → Experimental lists the features that are hidden until you turn them on, one switch each; turning one back on returns it as it was.
 
 ---
 
@@ -29,7 +32,7 @@ warden is a **dashboard for your AI agents**. One window, every agent visible, f
 
 **Teams and individuals running multiple AI coding agents** (Claude Code, yatfa agents, or any terminal-based AI) who are tired of juggling terminals.
 
-If you've ever had 5 agent windows open and lost track of which one is stuck — warden is for you.
+If you've ever had 5 agent windows open and lost track of which one is which — warden is for you.
 
 ---
 
@@ -38,44 +41,37 @@ If you've ever had 5 agent windows open and lost track of which one is stuck —
 ```
 ┌─────────────────────────────────────────────────┐
 │ warden                                           │
-│┌──────────┬──────────────────────┬─────────────┐│
-││ sidebar  │  agent panes          │ observer    ││
-││          │                       │             ││
-││ ▸ build  │  ┌──────────────────┐ │  🤖 "The    ││
-││   planner│  │ agent-planner     │ │  planner    ││
-││   worker │  │ ❯ roadmap active  │ │  finished   ││
-││   review │  │                   │ │  the        ││
-││ ▸ ci-box │  └──────────────────┘ │  roadmap."  ││
-││   claude │  ┌──────────────────┐ │             ││
-││ ▸ local  │  │ cham-worker       │ │  You: "send ││
-││   shell  │  │ ❯ running tests…  │ │  it to the  ││
-││          │  └──────────────────┘ │  worker"    ││
-││ + new    │                       │             ││
-││ ↻ refresh│  [＋ split]           │  [approve]   ││
-│└──────────┴──────────────────────┴─────────────┘│
+│┌──────────┬────────────────────────────────────┐│
+││ sidebar  │  terminals                          ││
+││          │                                     ││
+││ ▸ build  │  ┌──────────────────┐ ┌───────────┐ ││
+││   planner│  │ agent-planner     │ │ cham-worker││
+││   worker │  │ ❯ roadmap active  │ │ ❯ running  ││
+││ ▸ ci-box │  │                   │ │   tests…   ││
+││   claude │  └──────────────────┘ └───────────┘ ││
+││ ▸ local  │                                     ││
+││   shell  │                                     ││
+││ + new    │                                     ││
+│└──────────┴────────────────────────────────────┘│
 └─────────────────────────────────────────────────┘
 ```
 
-**Three columns:**
-1. **Sidebar** — your agents, organized by host. Browse, spawn, resume, pin your working set. Hide agents you don't check often.
-2. **Panes** — live terminals for the agents you're watching. Type directly. Search scrollback. Maximize one when you need focus. New output badges tell you where to look.
-3. **Observer** — an AI assistant (GLM) that reads your agents' output, summarizes what's happening, and writes directives you approve before they reach an agent.
+**Two parts:**
+1. **Sidebar** — your hosts. Pick one, see its saved sessions, open a terminal on it, start a shell.
+2. **Terminals** — live terminals for the agents you're watching. Type directly. Search scrollback. Maximize one when you need focus. New output badges tell you where to look.
 
 ---
 
 ## Key features
 
-### Live agent panes
+### Live terminals
 Every agent is a real, interactive terminal. You see exactly what the agent sees — its full TUI, colors, cursor, everything. Type to interact. No watered-down preview.
 
-### Activity tracking
+### Activity badges
 When an agent produces output while you're looking at another pane, a **`new`** badge appears. You always know where to look without checking every pane manually.
 
 ### Cross-host management
 Agents spread across your build server, CI box, or your local machine? warden connects to all of them. One sidebar, every host, every agent.
-
-### Session resume
-Your Claude Code conversations are saved automatically. warden lists them — click any past session to resume it. The agent loads the full history and continues.
 
 ### Keyboard shortcuts
 **Pane navigation:**
@@ -88,25 +84,14 @@ Your Claude Code conversations are saved automatically. warden lists them — cl
 - `Alt+Enter`: Maximize focused pane
 - `Alt+Escape`: Restore pane grid (exit maximized view)
 
-**Panel toggles:**
+**Search and panels:**
+- `Ctrl+Shift+F`: Search across every open terminal
 - `Alt+S`: Toggle sidebar visibility
-- `Alt+O`: Toggle observer panel visibility
-
-### The Observer — your AI chief of staff
-The observer watches your agents and tells you what's happening in plain English:
-- *"The planner finished the roadmap and is waiting for your approval."*
-- *"The worker hit a test failure in the auth module."*
-- *"The researcher has been idle for 20 minutes."*
-
-Ask it to act: *"Tell the worker to fix the failing tests."* It drafts a directive, you approve, it sends. **Nothing reaches an agent without your say-so.**
 
 ### Spawn and manage
-- **Spawn** a new Claude Code session or a plain shell on any host — directly in warden.
+- **Spawn** a shell on any host — directly in warden.
 - **Kill** a stuck session with one click (force-terminate, not just Ctrl-C).
 - **Persist** — sessions run in tmux, so they survive warden restarting. Come back tomorrow, your agents are still running.
-
-### Hidden agents
-Got 10 autonomous agents running but only watch 3? Hide the rest. They keep working — collapsed into a section you can expand when you need to check.
 
 ---
 
@@ -116,9 +101,8 @@ warden is a **showcase project for [yatfa](https://yatfa.com)** — it auto-disc
 
 - Detects `{project}-{role}` containers automatically (planners, workers, reviewers, researchers).
 - Shows the agent-bridge TUI live — exactly what the agent is doing.
-- The observer understands yatfa roles and can direct specific agents.
 
-**Don't use yatfa?** warden works standalone with any SSH-accessible tmux session or Claude Code installation.
+**Don't use yatfa?** warden works standalone with any SSH-accessible tmux session.
 
 ---
 
@@ -137,9 +121,8 @@ No server to set up. No cloud account. No network configuration. Download, run, 
 ## Privacy & security
 
 - **100% local.** warden runs entirely on your machine. No data leaves your computer unless you opt into optional, off-by-default telemetry — anonymous error/crash reports sent only to a self-hosted receiver (no third-party analytics), with credentials, chat content, file paths, and hostnames redacted before collection.
-- **Your credentials stay yours.** API keys, SSH keys, tokens — all stay in the app process. Nothing is transmitted to any external service (except the LLM API you configure, e.g. GLM via Z.ai).
+- **Your credentials stay yours.** API keys, SSH keys, tokens — all stay in the app process. Nothing is transmitted to any external service.
 - **No remote access.** The app binds to localhost only. No one can reach your warden from another machine.
-- **Human-in-the-loop.** The observer can draft directives, but **you approve every single one** before it reaches an agent. No autonomous actions without your explicit say-so.
 
 ---
 
@@ -157,7 +140,7 @@ Contribute, fork, or just star it: [github.com/yatfa-ai/warden](https://github.c
 2. **Run** the app.
 3. **Open** the sidebar → click a host (e.g. `build-server`) → click an agent.
 4. The agent's live terminal opens in a pane. Type to interact.
-5. Want the observer? Click the right panel → ask *"what's going on?"*
+5. Want more? Settings → Experimental lists everything that is off by default.
 
 That's it. No config files, no terminal, no setup wizard.
 

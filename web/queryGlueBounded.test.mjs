@@ -52,6 +52,7 @@ await emit('src/lib/gitStatusQuery.ts', 'gitStatusQuery.mjs', { '@/lib/gitStateS
 await emit('src/lib/appConfigQuery.ts', 'appConfigQuery.mjs', {});
 await emit('src/lib/issue-links.ts', 'issue-links.mjs', {});
 await emit('src/lib/pollInterval.ts', 'pollInterval.mjs', {});
+await emit('src/lib/experimentalFeatures.ts', 'experimentalFeatures.mjs', {});
 await emit('src/lib/gitStatusHooks.ts', 'gitStatusHooks.mjs', {
   'react': './react-shim.mjs',
   '@tanstack/react-query': './tanstack-shim.mjs',
@@ -65,6 +66,7 @@ await emit('src/lib/appConfigHooks.ts', 'appConfigHooks.mjs', {
   '@/lib/issue-links': './issue-links.mjs',
   '@/lib/api': './api-shim.mjs',
   '@/lib/pollInterval': './pollInterval.mjs',
+  '@/lib/experimentalFeatures': './experimentalFeatures.mjs',
 });
 const git = await import(join(tmpDir, 'gitStatusHooks.mjs'));
 const cfg = await import(join(tmpDir, 'appConfigHooks.mjs'));

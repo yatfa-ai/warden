@@ -34,7 +34,7 @@ describe('WARDEN-1661 — failing activity append never fails a lifecycle route'
     process.env.HOME = tempHome;
     const wdir = path.join(tempHome, '.yatfa-warden');
     fs.mkdirSync(wdir, { recursive: true });
-    fs.writeFileSync(path.join(wdir, 'config.json'), JSON.stringify({ hosts: [] }) + '\n');
+    fs.writeFileSync(path.join(wdir, 'config.json'), JSON.stringify({ hosts: [], experimentalFeatures: { observer: true } }) + '\n');
     fs.writeFileSync(catPath(), '[]\n');
     fs.mkdirSync(path.join(wdir, 'activity.jsonl'), { recursive: true }); // THE INJECTION
 

@@ -183,6 +183,36 @@ test('runWhileHidden does NOT relax the visibilitychange handler (still visible-
   assert.equal(fn.count, 2);
 });
 
+console.log('\nenabled:false (WARDEN-2226): the poller is not started at all');
+test('enabled:false → no mount-poll, no interval, no listener; the cleanup is a no-op', () => {
+  const { env, tick, dispatchVisibilityChange, intervalCleared } = makeEnv('visible');
+  let intervals = 0;
+  let listeners = 0;
+  const counting = {
+    ...env,
+    setInterval: (h, ms) => { intervals += 1; return env.setInterval(h, ms); },
+    addEventListener: (t, h) => { listeners += 1; env.addEventListener(t, h); },
+  };
+  const fn = recorder();
+  const cleanup = createVisiblePoller(fn, 100, { enabled: false }, counting);
+  tick();
+  dispatchVisibilityChange();
+  cleanup();
+  assert.equal(fn.count, 0, 'fn never called');
+  assert.equal(intervals, 0, 'no interval armed');
+  assert.equal(listeners, 0, 'no visibilitychange listener');
+  assert.equal(intervalCleared(), false, 'nothing to clear');
+});
+test('enabled absent or true behaves exactly as before', () => {
+  for (const opts of [undefined, {}, { enabled: true }]) {
+    const { env, tick } = makeEnv('visible');
+    const fn = recorder();
+    createVisiblePoller(fn, 100, opts, env);
+    tick();
+    assert.equal(fn.count, 2, `mount-poll + one tick for ${JSON.stringify(opts)}`);
+  }
+});
+
 console.log('\ncleanup: clears the interval + removes the listener');
 test('cleanup clears the interval and removes the listener', () => {
   const { env, intervalCleared, listenerRemoved } = makeEnv();

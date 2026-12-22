@@ -7,6 +7,7 @@
 import { computeBudgetState, shouldFireBudgetAlert, resolveBudgetConfig } from './budget.js';
 import { completeSessionRows } from './sessionCache.js';
 import * as notify from './notify.js';
+import { isFeatureOn } from './experimental.js';
 
 // ---- Token-spend budget slow-cadence accumulator (WARDEN-415) ---------------
 //
@@ -51,7 +52,11 @@ export function createBudgetTick({ cfg, sessionCache, local, stopSweep }) {
     // Self-gate: a disabled budget clears its own timer (and cache) so no sweep
     // runs while off. This makes startBudgetPoll safe to call unconditionally at
     // startup — it parks until the human opts in.
-    if (!cfg.tokenBudgetEnabled) {
+    // WARDEN-2226: the token-budget FEATURE switch (Settings → Experimental) gates
+    // the sweep exactly like the legacy `tokenBudgetEnabled` setting does — both
+    // must be on. Off means no transcript reads and no SSH pass at all; the
+    // stored thresholds are untouched, so turning the feature back on resumes.
+    if (!cfg.tokenBudgetEnabled || !isFeatureOn(cfg, 'tokenBudget')) {
       stopSweep();
       budgetState = null;
       return;

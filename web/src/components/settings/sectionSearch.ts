@@ -1,3 +1,5 @@
+import type { FeatureId } from '@/lib/experimentalFeatures';
+
 // Settings section metadata + the search seam behind the header search box.
 //
 // Lifted out of SettingsPage.tsx (WARDEN-912) for the same reason
@@ -135,8 +137,26 @@
  * at runtime; such a row still matches, it just cannot be pointed at.
  */
 export interface SettingsSectionRow {
+  /**
+   * WARDEN-2226: the row exists only while at least one of these experimental
+   * features is on (the Notifications rows that carry Observer / Attention /
+   * Token-budget alerts). While none is, the row is not part of Settings, so it
+   * must not match a search. Absent = a terminal-core row, always searchable.
+   */
+  readonly anyOf?: readonly FeatureId[];
   readonly anchorId?: string;
   readonly terms: readonly string[];
+}
+
+/**
+ * WARDEN-2226 — what Settings currently shows, as the search needs to know it. A
+ * section whose feature is off is not listed and its rows do not match; a row tied
+ * to features (`anyOf`) matches only while one of them is on. Absent (the default)
+ * is the full, unfiltered corpus every pre-existing caller and test sees.
+ */
+export interface SearchGate {
+  sectionVisible?: (sectionId: string) => boolean;
+  featureOn?: (feature: FeatureId) => boolean;
 }
 
 /** A settings section: its nav entry plus its row-keyed search corpus. */
@@ -153,6 +173,11 @@ export interface SettingsSectionMeta {
 // hides itself unless its id matches `activeSection`. (Reset is intentionally
 // absent here: it is always visible at the bottom of the content pane, outside
 // the activeSection gating.)
+// WARDEN-2226: the desktop-alert and webhook-push channels carry the Attention
+// feature's alerts and the Token-budget feature's breach alert, so they are part of
+// Settings while either feature is on.
+const ALERT_FEATURES = ['attention', 'tokenBudget'] as const satisfies readonly FeatureId[];
+
 export const SETTINGS_SECTIONS = [
   {
     id: 'hosts',
@@ -453,7 +478,7 @@ export const SETTINGS_SECTIONS = [
   {
     id: 'notifications',
     label: 'Notifications',
-    description: 'Control toast, desktop, and webhook notifications for agent events.',
+    description: 'Control which notifications Warden shows.',
     // Rows — NotificationsSection.tsx. NOTE: the "Chat operations" helper line
     // ("Session kill, chat kill, resume, and rename notifications") is
     // deliberately NOT transcribed (see rule 2 above). The three channel
@@ -465,9 +490,10 @@ export const SETTINGS_SECTIONS = [
       { anchorId: 'notifyChatOps', terms: ['Chat operations'] },
       { anchorId: 'notifyErrors', terms: ['Errors'] },
       { anchorId: 'notifySuccess', terms: ['Success messages'] },
-      { anchorId: 'notifyObserver', terms: ['Observer events'] },
-      { anchorId: 'attentionDesktopAlerts', terms: ['Desktop alerts'] },
+      { anyOf: ['observer'], anchorId: 'notifyObserver', terms: ['Observer events'] },
+      { anyOf: ALERT_FEATURES, anchorId: 'attentionDesktopAlerts', terms: ['Desktop alerts'] },
       {
+        anyOf: ALERT_FEATURES,
         anchorId: 'attentionDesktopAlerts',
         terms: [
           'Desktop notifications while Warden is in the background',
@@ -489,24 +515,51 @@ export const SETTINGS_SECTIONS = [
       // guess buckets — an anchor that resolves to a control the user cannot
       // find is worse than none (the same rule that removed the per-severity
       // anchors below), so they get no entries here.
-      { anchorId: 'attention-state-stuck', terms: ['Stuck'] },
-      { anchorId: 'attention-state-done', terms: ['Finished'] },
+      { anyOf: ['attention'], anchorId: 'attention-state-stuck', terms: ['Stuck'] },
+      { anyOf: ['attention'], anchorId: 'attention-state-done', terms: ['Finished'] },
       // WARDEN-1274: the four per-severity sub-toggles ('Critical agents' /
       // 'Warning agents' / 'Pending directives' / 'Recent errors') and the
       // webhook 'Attention' routing switch are gone with the attention alert
       // channel they routed, so they get no anchor entries here — an anchor
       // that resolves to a control the user cannot find is worse than none.
-      { anchorId: 'webhookEnabled', terms: ['Webhook push alerts'] },
-      { anchorId: 'webhookEnabled', terms: ['Enable webhook push'] },
-      { anchorId: 'webhookUrl', terms: ['Webhook URL'] },
-      { anchorId: 'webhookSecret', terms: ['Shared secret (optional)'] },
+      { anyOf: ALERT_FEATURES, anchorId: 'webhookEnabled', terms: ['Webhook push alerts'] },
+      { anyOf: ALERT_FEATURES, anchorId: 'webhookEnabled', terms: ['Enable webhook push'] },
+      { anyOf: ALERT_FEATURES, anchorId: 'webhookUrl', terms: ['Webhook URL'] },
+      { anyOf: ALERT_FEATURES, anchorId: 'webhookSecret', terms: ['Shared secret (optional)'] },
       // `Which alerts to push` heads the per-alert routing block; its first
       // surviving control is the token-budget switch, so it borrows that
       // anchor. `test alert` is the "Send test alert" BUTTON, which carries no
       // id of its own — it stays an anchor-less synonym rather than pointing
       // the highlight at an unrelated row.
-      { anchorId: 'webhookAlertBudget', terms: ['Which alerts to push', 'Token budget'] },
-      { terms: ['test alert'] },
+      { anyOf: ALERT_FEATURES, anchorId: 'webhookAlertBudget', terms: ['Which alerts to push', 'Token budget'] },
+      { anyOf: ALERT_FEATURES, terms: ['test alert'] },
+    ],
+  },
+  {
+    id: 'experimental',
+    label: 'Experimental',
+    description: 'Switch on the features that are hidden by default — everything outside the terminal core.',
+    // Rows — ExperimentalSection.tsx. Rows are the feature labels from
+    // lib/experimentalFeatures.ts (a data module, authored per rule 4 above),
+    // plus the group headings and the `not working yet` badge.
+    rows: [
+      { terms: ['Not part of the terminal core', 'hidden by default', 'off by default'] },
+      { terms: ['Wanted, but not working yet', 'not working yet', 'broken', 'incomplete'] },
+      { anchorId: 'experimental-observer', terms: ['Observer', 'meta-chat', 'directives'] },
+      { anchorId: 'experimental-fleetHealth', terms: ['Fleet and health views', 'health panel', 'fleet matrix', 'heatmap'] },
+      { anchorId: 'experimental-tokenBudget', terms: ['Token budgets', 'token spend', 'budget alerts'] },
+      { anchorId: 'experimental-crossAgentDiff', terms: ['Cross-agent diff', 'compare agents'] },
+      { anchorId: 'experimental-snippets', terms: ['Snippets', 'saved instructions'] },
+      { anchorId: 'experimental-patterns', terms: ['Patterns', 'watch patterns'] },
+      { anchorId: 'experimental-attention', terms: ['Attention', 'needs attention badge', 'return banner', 'watched chats'] },
+      { anchorId: 'experimental-claudeResume', terms: ['Claude session resume', 'resume session', 'past conversations'] },
+      { anchorId: 'experimental-paneExport', terms: ['Pane export', 'download pane', 'export pane'] },
+      { anchorId: 'experimental-gitClient', terms: ['Git client', 'source control', 'git status'] },
+      { anchorId: 'experimental-collections', terms: ['Collections'] },
+      { anchorId: 'experimental-tags', terms: ['Tags', 'session tags'] },
+      { anchorId: 'experimental-pins', terms: ['Pins', 'pinned chats'] },
+      { anchorId: 'experimental-notes', terms: ['Notes', 'agent notes'] },
+      { anchorId: 'experimental-fileTools', terms: ['File tools', 'browse files', 'search workspace files', 'open file from directory', 'file viewer'] },
     ],
   },
 ] as const satisfies readonly SettingsSectionMeta[];
@@ -553,7 +606,11 @@ export function normalizeSearchText(value: string): string {
 // there is nothing in the body to point at.
 interface SectionHaystack {
   readonly sectionTerms: readonly string[];
-  readonly rows: readonly { readonly anchorId?: string; readonly terms: readonly string[] }[];
+  readonly rows: readonly {
+    readonly anyOf?: readonly FeatureId[];
+    readonly anchorId?: string;
+    readonly terms: readonly string[];
+  }[];
 }
 
 const HAYSTACKS: readonly SectionHaystack[] = SETTINGS_SECTIONS.map((s) => ({
@@ -565,15 +622,22 @@ const HAYSTACKS: readonly SectionHaystack[] = SETTINGS_SECTIONS.map((s) => ({
   // place that widening happens, so the literal types stay available to anyone
   // who wants them.
   rows: (s.rows as readonly SettingsSectionRow[]).map((r) => ({
+    anyOf: r.anyOf,
     anchorId: r.anchorId,
     terms: r.terms.map(normalizeSearchText),
   })),
 }));
 
 /** Does any term of this section (section-level OR any row) contain `q`? */
-function sectionMatches(h: SectionHaystack, q: string): boolean {
+function sectionMatches(h: SectionHaystack, q: string, gate?: SearchGate): boolean {
   if (h.sectionTerms.some((t) => t.includes(q))) return true;
-  return h.rows.some((r) => r.terms.some((t) => t.includes(q)));
+  return h.rows.some((r) => rowVisible(r, gate) && r.terms.some((t) => t.includes(q)));
+}
+
+/** WARDEN-2226: is this row part of Settings right now (its features, if any, on)? */
+function rowVisible(row: { readonly anyOf?: readonly FeatureId[] }, gate?: SearchGate): boolean {
+  if (!row.anyOf || !gate?.featureOn) return true;
+  return row.anyOf.some((f) => gate.featureOn!(f));
 }
 
 /**
@@ -589,10 +653,16 @@ function sectionMatches(h: SectionHaystack, q: string): boolean {
  * config/persistence, so it cannot disturb the client-pref / PUT /api/config
  * invariant.
  */
-export function searchSections(query: string): readonly SettingsSectionEntry[] {
+export function searchSections(
+  query: string,
+  // WARDEN-2226: sections and rows whose feature is switched off are not part of
+  // Settings at all — they must not be listed and must not match a search.
+  gate?: SearchGate,
+): readonly SettingsSectionEntry[] {
   const q = normalizeSearchText(query);
-  if (q === '') return SETTINGS_SECTIONS;
-  return SETTINGS_SECTIONS.filter((_, i) => sectionMatches(HAYSTACKS[i], q));
+  return SETTINGS_SECTIONS.filter(
+    (s, i) => (gate?.sectionVisible ? gate.sectionVisible(s.id) : true) && (q === '' || sectionMatches(HAYSTACKS[i], q, gate)),
+  );
 }
 
 /**
@@ -608,15 +678,24 @@ export function searchSections(query: string): readonly SettingsSectionEntry[] {
  * An empty/punctuation-only query returns every section with NO matched
  * anchors: "show everything" is not a match, and nothing should be highlighted.
  */
-export function searchSectionsWithRows(query: string): readonly SectionRowMatch[] {
+export function searchSectionsWithRows(
+  query: string,
+  gate?: SearchGate,
+): readonly SectionRowMatch[] {
   const q = normalizeSearchText(query);
-  if (q === '') return SETTINGS_SECTIONS.map((section) => ({ section, matchedAnchors: [] }));
+  if (q === '') {
+    return SETTINGS_SECTIONS
+      .filter((section) => (gate?.sectionVisible ? gate.sectionVisible(section.id) : true))
+      .map((section) => ({ section, matchedAnchors: [] }));
+  }
   const out: SectionRowMatch[] = [];
   SETTINGS_SECTIONS.forEach((section, i) => {
+    if (gate?.sectionVisible && !gate.sectionVisible(section.id)) return;
     const h = HAYSTACKS[i];
-    if (!sectionMatches(h, q)) return;
+    if (!sectionMatches(h, q, gate)) return;
     const anchors: string[] = [];
     for (const row of h.rows) {
+      if (!rowVisible(row, gate)) continue;
       if (row.anchorId === undefined) continue;
       if (anchors.includes(row.anchorId)) continue;
       if (row.terms.some((t) => t.includes(q))) anchors.push(row.anchorId);

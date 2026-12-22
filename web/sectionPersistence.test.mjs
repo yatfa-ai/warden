@@ -56,7 +56,7 @@ const SERVER_SECTIONS = [
   'notifications', // hybrid IN-section (WARDEN-784 labels each channel) but Save
                    // commits its webhook/toast toggles, so it resolves to server.
 ];
-const CLIENT_SECTIONS = ['appearance', 'newchats', 'snippets'];
+const CLIENT_SECTIONS = ['appearance', 'newchats', 'snippets', 'experimental']; // experimental: WARDEN-2226 instant switches
 
 let passed = 0;
 const test = (name, fn) => {
@@ -74,8 +74,8 @@ test('exported label constants match the WARDEN-784 footer copy byte-for-byte', 
   assert.ok(CLIENT_PERSISTENCE_LABEL.endsWith('no Save needed.'));
 });
 
-test('CLIENT_PREF_SECTIONS is exactly the three instant client-pref sections', () => {
-  assert.equal(CLIENT_PREF_SECTIONS.size, 3);
+test('CLIENT_PREF_SECTIONS is exactly the four instant sections', () => {
+  assert.equal(CLIENT_PREF_SECTIONS.size, 4);
   for (const id of CLIENT_SECTIONS) {
     assert.ok(CLIENT_PREF_SECTIONS.has(id), `expected client-pref set to contain "${id}"`);
   }

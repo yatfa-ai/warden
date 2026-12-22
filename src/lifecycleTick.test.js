@@ -68,7 +68,7 @@ describe('createLifecycleTick (WARDEN-1683)', () => {
   }
   const flush = () => new Promise((r) => setTimeout(r, 30));
   function makeCfg(over = {}) {
-    return { hosts: [], webhookEnabled: true, webhookUrl: URL, webhookAlertDone: true, ...over };
+    return { hosts: [], experimentalFeatures: { observer: true, attention: true }, webhookEnabled: true, webhookUrl: URL, webhookAlertDone: true, ...over };
   }
 
   before(async () => {
@@ -244,6 +244,20 @@ describe('createLifecycleTick (WARDEN-1683)', () => {
       assert.strictEqual(fetchImpl.count(), 0);
     });
 
+    it('Attention off (WARDEN-2226): the Observer alone still records the event, but never pings the webhook', async () => {
+      newSession(A);
+      seedCatalog([A]);
+      const fetchImpl = fetchRec();
+      const tick = createLifecycleTick({ cfg: makeCfg({ experimentalFeatures: { observer: true } }) });
+      await tick({ fetchImpl });
+      seedCatalog([]);
+      killSession(A);
+      await tick({ fetchImpl });
+      await flush();
+      assert.strictEqual(types().length, 1, 'the event is still logged for the Activity feed (same count as the webhook-off case)');
+      assert.strictEqual(fetchImpl.count(), 0, 'no done webhook without Attention');
+    });
+
     it('agent_ended posts a positive done body with the ended agent identity and reason', async () => {
       newSession(A);
       seedCatalog([A]);
@@ -292,5 +306,27 @@ describe('createLifecycleTick (WARDEN-1683)', () => {
       assert.deepStrictEqual(types(), [`agent_ended:(local):${A}`]);
       assert.strictEqual(JSON.parse(fetchImpl.calls[0].opts.body).agent, `(local):${A}`);
     });
+  });
+});
+
+describe('createLifecycleTick — experimental switches (WARDEN-2226)', () => {
+  it('with neither Observer nor Attention on, a tick spends no discovery pass and logs nothing', async () => {
+    const orig = process.env.HOME;
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'warden-lifetick-off-'));
+    process.env.HOME = home;
+    try {
+      const wdir = path.join(home, '.yatfa-warden');
+      fs.mkdirSync(wdir, { recursive: true });
+      // A configured host: if the tick ran, discoverAll would try to reach it over ssh.
+      fs.writeFileSync(path.join(wdir, 'config.json'), JSON.stringify({ hosts: ['unreachable.invalid'] }) + '\n');
+      const { createLifecycleTick: make } = await import('./lifecycleTick.js');
+      const started = Date.now();
+      await make({ cfg: { hosts: ['unreachable.invalid'], experimentalFeatures: { fleetHealth: true, pins: true } } })();
+      assert.ok(Date.now() - started < 500, 'returned immediately — no ssh attempt was made');
+      assert.ok(!fs.existsSync(path.join(wdir, 'activity.jsonl')) || fs.readFileSync(path.join(wdir, 'activity.jsonl'), 'utf8') === '');
+    } finally {
+      process.env.HOME = orig;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

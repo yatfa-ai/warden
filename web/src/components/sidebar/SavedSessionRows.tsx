@@ -138,7 +138,9 @@ export interface SavedSessionRowProps {
   onOpen: () => void;
   onDelete: () => void;
   onRename: (name: string) => void;
-  onSetNote: (text: string) => void;
+  // WARDEN-2226: absent ⇒ the Notes experimental feature is off — the row shows no
+  // note affordance, marker or text (the stored note itself is never touched).
+  onSetNote?: (text: string) => void;
   // Stopped rows only: recreate the session (a fresh process under the same
   // name and directory). Absent when the chat has nothing to re-run.
   onRespawn?: () => void;
@@ -164,7 +166,7 @@ export function SavedSessionRow({ chat, focused, justSaved, hostLabel, showHost,
   const commitNote = () => {
     setNoteEditing(false);
     const v = noteVal.trim();
-    if (v !== (note || '')) onSetNote(v);
+    if (v !== (note || '')) onSetNote?.(v);
   };
 
   return (
@@ -232,7 +234,7 @@ export function SavedSessionRow({ chat, focused, justSaved, hostLabel, showHost,
               </span>
             )}
             {!editing && isAgent && <span className="mt-0.5 shrink-0 text-[9.5px] italic text-cyan-400">agent</span>}
-            {!editing && note && <StickyNote aria-hidden="true" className="mt-1 size-2.5 shrink-0 text-yellow-600" />}
+            {!editing && onSetNote && note && <StickyNote aria-hidden="true" className="mt-1 size-2.5 shrink-0 text-yellow-600" />}
             {!editing && justSaved && (
               <span className="mt-0.5 shrink-0 rounded-[5px] border border-green-500/45 px-1 text-[9.5px] leading-4 text-green-500">saved</span>
             )}
@@ -265,15 +267,17 @@ export function SavedSessionRow({ chat, focused, justSaved, hostLabel, showHost,
                   </button>
                 </IconTooltip>
               )}
-              <IconTooltip label={note ? 'edit note' : 'add note'}>
-                <button
-                  className={cn(ACT_BTN, 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100', note && 'text-yellow-600')}
-                  onClick={(e) => { e.stopPropagation(); setNoteVal(note || ''); setNoteEditing(true); }}
-                  aria-label={note ? 'edit note' : 'add note'}
-                >
-                  <StickyNote aria-hidden="true" className="size-2.5" />
-                </button>
-              </IconTooltip>
+              {onSetNote && (
+                <IconTooltip label={note ? 'edit note' : 'add note'}>
+                  <button
+                    className={cn(ACT_BTN, 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100', note && 'text-yellow-600')}
+                    onClick={(e) => { e.stopPropagation(); setNoteVal(note || ''); setNoteEditing(true); }}
+                    aria-label={note ? 'edit note' : 'add note'}
+                  >
+                    <StickyNote aria-hidden="true" className="size-2.5" />
+                  </button>
+                </IconTooltip>
+              )}
               <IconTooltip label="delete this saved session">
                 <button
                   className={cn(ACT_BTN, 'hover:text-red-500')}
@@ -286,7 +290,7 @@ export function SavedSessionRow({ chat, focused, justSaved, hostLabel, showHost,
             </div>
           </div>
           {/* the note — a third line in italics, never squeezed onto the metadata line */}
-          {noteEditing ? (
+          {!onSetNote ? null : noteEditing ? (
             // Themed edit menu on the note field (WARDEN-1854) — same two
             // focus mechanisms as the rename field above (onOpenAutoFocus
             // keeps radix's menu-open steal from firing onBlur={commitNote};

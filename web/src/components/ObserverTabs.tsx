@@ -88,7 +88,11 @@ export function ObserverTabs({ focusedChat, onReconnectChat, attention }: Props 
   // WARDEN-981 nonce). Same local names, so the obsBag save effect below is
   // untouched; seeding and the ??-only defaults moved to createUiStore, which
   // reads them from storage.ts (loadObs + resetObsPrefDefaults) at module seed.
-  const viewMode = useObserverViewMode();
+  // WARDEN-2226: a persisted 'attention' view means nothing while the Attention
+  // feature is off (no tab to select it, nothing to render) — fall back to the
+  // sessions view rather than showing an empty panel. The stored value is left alone.
+  const storedViewMode = useObserverViewMode();
+  const viewMode = storedViewMode === 'attention' && !attention ? 'sessions' : storedViewMode;
   const setViewMode = useSetObserverViewMode();
   const activityFilters = useObserverActivityFilters();
   const setActivityFilters = useSetObserverActivityFilters();

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { streamApi } from '@/lib/stream';
 import { postJson, fetchBounded, pollerFetchOptions } from '@/lib/api';
 import { mergeRecentlyClosed, type RecentlyClosedEntry } from '@/lib/storage';
@@ -53,7 +53,8 @@ import { telemetryChatName } from '@/lib/telemetryChatName';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { appConfigQueryKey, selectConfirmDestructiveActions, selectNotificationPrefs, type AppConfig } from '@/lib/appConfigQuery';
-import { appConfigQueryFn, usePollIntervalMs } from '@/lib/appConfigHooks';
+import { appConfigQueryFn, usePollIntervalMs, useFeatures } from '@/lib/appConfigHooks';
+import { finalizeRollup } from '@/lib/attentionRollup';
 
 // Canonical id of this machine's own tmux host (mirrors LOCAL in src/chats.js). Local agents
 // are auto-discovered on mount so their dots are live without a click; remote SSH hosts stay
@@ -827,8 +828,20 @@ function App() {
   // desktop-alerts opt-in + per-state filters) are subscribed INSIDE the hook
   // from the shared store now — the runtime inputs (openPanes,
   // onOpenChat, focusedPaneKey) stay explicit, exactly as they always were.
-  const { rollup: attentionRollup, watchedStates: watchedAgentStates } = useAttentionRollup(
-    openPanes, openChat, focusedPaneKey,
+  // WARDEN-2226: everything outside the terminal core is an experimental feature,
+  // OFF until switched on in Settings → Experimental. `features` is all-off until
+  // config loads, so a hidden surface can never flash on first paint. The Attention
+  // switch is passed INTO the hook so its three pollers do not start at all.
+  const features = useFeatures();
+  const { rollup: rawAttentionRollup, watchedStates: watchedAgentStates } = useAttentionRollup(
+    openPanes, openChat, focusedPaneKey, features.attention,
+  );
+  // The rollup's `directives` / `errors` counts come from the Observer's activity
+  // feed and link into its Activity tab. With the Observer off there is nowhere for
+  // those links to land, so they are dropped from what the Attention surfaces show.
+  const attentionRollup = useMemo(
+    () => (features.observer ? rawAttentionRollup : finalizeRollup({ ...rawAttentionRollup, directives: 0, errors: 0 })),
+    [features.observer, rawAttentionRollup],
   );
   // WARDEN-417: surface the per-chat watch catch-up (unacked away misses, deep-linking
   // to each watched pane via openChat). WARDEN-476: pass the rollup's watched-states
@@ -1262,16 +1275,22 @@ function App() {
   // the sidebar is the only session surface, and unsaved sessions are never
   // listed. The token-budget alarm's old deep-link into that page's heaviest-
   // first view goes with it; the alarm itself (toast + desktop) still fires.
-  useTokenBudget({});
+  useTokenBudget({ enabled: features.tokenBudget });
   return (
     <div className="h-screen flex flex-col bg-background text-foreground">
-      <ReturnBanner rollup={attentionRollup} onOpenChat={openChat} onOpenActivity={openActivityTab} />
-      <WatchCatchup
-        misses={watchCatchup.misses}
-        onOpenMiss={watchCatchup.openMiss}
-        onDismiss={watchCatchup.dismiss}
-        onReplyResult={handleReplyResult}
-      />
+      {/* The "while you were away" banner summarises Observer activity and links to
+          the Observer's Activity tab, so it needs both switches. */}
+      {features.attention && features.observer && (
+        <ReturnBanner rollup={attentionRollup} onOpenChat={openChat} onOpenActivity={openActivityTab} />
+      )}
+      {features.attention && (
+        <WatchCatchup
+          misses={watchCatchup.misses}
+          onOpenMiss={watchCatchup.openMiss}
+          onDismiss={watchCatchup.dismiss}
+          onReplyResult={handleReplyResult}
+        />
+      )}
       {settingsOpen ? (
         <SettingsPage
           onClose={() => setSettingsOpen(false)}
@@ -1300,10 +1319,12 @@ function App() {
             and this whole cluster stays fully visible at the default width. */}
         <div className="flex items-center gap-3 shrink-0">
           <StreamStatusDot />
-          <AttentionBadge rollup={attentionRollup} onOpenChat={openChat} onOpenActivity={openActivityTab} focusedPaneKey={focusedPaneKey} />
+          {features.attention && (
+            <AttentionBadge rollup={attentionRollup} onOpenChat={openChat} onOpenActivity={openActivityTab} focusedPaneKey={focusedPaneKey} />
+          )}
           <IconTooltip label="global search (Ctrl+Shift+F)" side="bottom"><button onClick={() => setGlobalSearchOpen(true)} className="text-muted-foreground hover:text-foreground transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded px-1.5 py-0.5 hover:bg-accent/50">⌕</button></IconTooltip>
-          <PanelToggleButtons panel="health" />
-          <PanelToggleButtons panel="observer" />
+          {features.fleetHealth && <PanelToggleButtons panel="health" />}
+          {features.observer && <PanelToggleButtons panel="observer" />}
           <IconTooltip label="settings" side="bottom"><button onClick={() => { getFeatureUsageSampler().sampler.recordFeatureUse('settings'); setSettingsOpen(true); }} className="text-muted-foreground hover:text-foreground transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded px-1.5 py-0.5 hover:bg-accent/50">⚙</button></IconTooltip>
         </div>
       </AppHeaderMenu>
@@ -1356,14 +1377,18 @@ function App() {
             // template / equalize / reset-reorder call site below is unchanged.
           />
         </section>
-        <ResizableRail side="observer" className="border-l min-h-0 transition-all duration-200 ease-in-out overflow-hidden relative" handleTitle="Drag to resize observer panel">
-          <ErrorBoundary onError={(error, info) => forwardRendererError(error, info.componentStack)}>
-            <ObserverTabs focusedChat={focusedChat} onReconnectChat={handleReconnectChat} attention={{ rollup: attentionRollup, onOpenChat: openChat, onOpenActivity: openActivityTab, focusedPaneKey }} />
-          </ErrorBoundary>
-        </ResizableRail>
-        <HealthPanel
-          onOpenChat={openChat}
-        />
+        {features.observer && (
+          <ResizableRail side="observer" className="border-l min-h-0 transition-all duration-200 ease-in-out overflow-hidden relative" handleTitle="Drag to resize observer panel">
+            <ErrorBoundary onError={(error, info) => forwardRendererError(error, info.componentStack)}>
+              <ObserverTabs focusedChat={focusedChat} onReconnectChat={handleReconnectChat} attention={features.attention ? { rollup: attentionRollup, onOpenChat: openChat, onOpenActivity: openActivityTab, focusedPaneKey } : undefined} />
+            </ErrorBoundary>
+          </ResizableRail>
+        )}
+        {features.fleetHealth && (
+          <HealthPanel
+            onOpenChat={openChat}
+          />
+        )}
       </main>
         </>
       )}

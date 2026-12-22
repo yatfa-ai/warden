@@ -7,6 +7,7 @@ import { discoverAll } from './chats.js';
 import { appendEvent } from './activity.js';
 import { buildSnapshot, diffLifecycles } from './lifecycle.js';
 import * as notify from './notify.js';
+import { isFeatureOn } from './experimental.js';
 
 // --- Cross-host agent lifecycle polling -------------------------------------
 // appendEvent() is only reached from the local attach/observe path, so a remote
@@ -64,7 +65,10 @@ export function createLifecycleTick({ cfg }) {
     // change before the event lands. The append is async I/O, so this does not
     // block the event loop — it only orders the tick behind its own append.
     try { await appendEvent(event); } catch { /* ignore single-event write failures */ }
-    if (event && event.type === 'agent_ended' && cfg.webhookAlertDone) {
+    // WARDEN-2226: the "finished" push is part of the Attention feature (its switch
+    // lives in Settings → Notifications only while Attention is on), so it is sent
+    // only while Attention is on — the Observer alone must not start pinging a webhook.
+    if (event && event.type === 'agent_ended' && cfg.webhookAlertDone && isFeatureOn(cfg, 'attention')) {
       const { agent, reason } = notify.doneEndedIdentity(event);
       notify.dispatchWebhook({
         event: 'done',
@@ -80,6 +84,15 @@ export function createLifecycleTick({ cfg }) {
   }
 
   async function tickLifecycleBody(deps = {}) {
+    // WARDEN-2226: this sweep feeds ONLY the Observer's activity timeline and the
+    // attention/done webhook bridge. With both features off (the default) it has
+    // no consumer, so it spends no discovery pass: no SSH, no docker, no tmux.
+    // The baseline is dropped so a later switch-on re-primes cleanly (emits
+    // nothing for what happened while off) instead of diffing against stale state.
+    if (!isFeatureOn(cfg, 'observer') && !isFeatureOn(cfg, 'attention')) {
+      prevSnapshot = new Map();
+      return;
+    }
     // No remote hosts and no catalog → discoverAll has nothing to observe. But
     // FIRST drain any pending transitions in prevSnapshot against an empty fleet.
     // The last agent ending (or the user removing their last configured host) can

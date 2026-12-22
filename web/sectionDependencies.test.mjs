@@ -73,7 +73,7 @@ const test = (name, fn) => {
 const ALL_SECTION_IDS = [
   'hosts', 'observer', 'safety', 'attention', 'tokenbudget', 'performance',
   'telemetry', 'display', 'appearance', 'newchats', 'snippets', 'patterns',
-  'notifications',
+  'notifications', 'experimental',
 ];
 
 // --- 1. One authoritative classification --------------------------------------
@@ -87,7 +87,7 @@ test('every SETTINGS_SECTIONS id resolves a dependency', () => {
 test('CLIENT_PREF_SECTIONS is DERIVED from the dependency map (no second list)', () => {
   const fromMap = ALL_SECTION_IDS.filter((id) => isClientPrefDependency(sectionDataDependency(id)));
   assert.deepEqual([...CLIENT_PREF_SECTIONS].sort(), fromMap.sort());
-  assert.deepEqual([...CLIENT_PREF_SECTIONS].sort(), ['appearance', 'newchats', 'snippets']);
+  assert.deepEqual([...CLIENT_PREF_SECTIONS].sort(), ['appearance', 'experimental', 'newchats', 'snippets']);
 });
 
 test('footer persistence kind agrees with the dependency map', () => {

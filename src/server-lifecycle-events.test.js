@@ -48,7 +48,7 @@ describe('human lifecycle actions recorded in the activity timeline — WARDEN-4
     process.env.HOME = tempHome;
     const wdir = path.join(tempHome, '.yatfa-warden');
     fs.mkdirSync(wdir, { recursive: true });
-    fs.writeFileSync(path.join(wdir, 'config.json'), JSON.stringify({ hosts: [] }) + '\n');
+    fs.writeFileSync(path.join(wdir, 'config.json'), JSON.stringify({ hosts: [], experimentalFeatures: { observer: true } }) + '\n');
     seedCatalog([]);
 
     // claude shim that stays alive so /api/resume's post-spawn hasSession check

@@ -75,6 +75,7 @@ import { hostGuardMiddleware, originGuardMiddleware, boundHostOf } from './origi
 import { createSweepSupervisor } from './sweepSupervisor.js';
 import { loopMonitor } from './loop-monitor.js';
 import { createLoopWiring } from './loopWiring.js';
+import { isFeatureOn } from './experimental.js';
 export { runGit, gitCwd, parseInProgressDetail, stripCommitSubject, diffNoIndex, getLocalGitDiff } from './gitRoutes.js';
 export { parseSearchLine, parseSearchOutput, buildSearchScript, streamBoundedSearchResult, searchLocalRawResult } from './workspaceSearch.js';
 // WARDEN-1548: the Claude-session search + transcript-delivery helpers live in claudeSessions.js;
@@ -503,7 +504,7 @@ const budgetSweep = createSweepSupervisor({
   intervalMs: BUDGET_INTERVAL_MS,
   tick: tickBudget,
   isRunning: budgetTick.isRunning,
-  enabled: () => cfg.tokenBudgetEnabled,
+  enabled: () => cfg.tokenBudgetEnabled && isFeatureOn(cfg, 'tokenBudget'),
   // Disable clears the cache so /api/budget reports disabled honestly. Nothing on
   // the enable leg — unlike attention, budget has no baseline to re-prime.
   onDisable: budgetTick.clearBudgetState,

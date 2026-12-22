@@ -20,6 +20,7 @@ import type { Chat } from '@/lib/types';
 import type { PaneAttachPhase } from '@/lib/paneAttach';
 import { usePaneLayout, usePaneHost, useToggleSidebarCollapsed, useToggleObserverCollapsed, useMaximized, useFocused, usePaneActivity, useClearPaneActivity, useReconnectTokens, useExternalSearchQuery, useSetFocused, useSetMaximized, useSetOpenPanes } from '@/lib/uiStore';
 import { getFeatureUsageSampler } from '@/lib/featureUsageTelemetry';
+import { useFeature, useFeatureReader } from '@/lib/appConfigHooks';
 import {
   resolveVisibleTiles,
   gridShape,
@@ -133,6 +134,12 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
   // doesn't re-subscribe.
   const toggleSidebarCollapsed = useToggleSidebarCollapsed();
   const toggleObserverCollapsed = useToggleObserverCollapsed();
+  // WARDEN-2226: Alt+O toggles the Observer panel, which only exists while the
+  // Observer feature is on (read at keypress time — the handler never re-subscribes).
+  const featureOn = useFeatureReader();
+  // The file tools (viewer, workspace search, directory browser, open-by-path)
+  // are an experimental feature: with it off none of their dialogs is mounted.
+  const fileTools = useFeature('fileTools');
   const [fileOpen, setFileOpen] = useState(false);
   const [filePath, setFilePath] = useState('');
   // WARDEN-334: the 1-based line a grep result selected, fed to FileViewer's
@@ -296,7 +303,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
         e.preventDefault();
         toggleSidebarCollapsed();
       }
-      if (e.altKey && e.code === 'KeyO') {
+      if (e.altKey && e.code === 'KeyO' && featureOn('observer')) {
         e.preventDefault();
         toggleObserverCollapsed();
       }
@@ -531,7 +538,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
       </div>
 
       {/* File Viewer Dialog */}
-      {actingChat && filePath && (
+      {fileTools && actingChat && filePath && (
         <FileViewer
           chatId={actingChat.id}
           filePath={filePath}
@@ -551,7 +558,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
       {/* Workspace content-search Dialog (WARDEN-145): locate a file by content,
           then hand its path to the FileViewer above to open. WARDEN-563: scoped
           to the right-clicked pane's chat (actingChat), not the focused pane. */}
-      {actingChat && (
+      {fileTools && actingChat && (
         <WorkspaceSearchDialog
           chatId={actingChat.id}
           cwd={actingChat.cwd}
@@ -566,7 +573,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
           same FileViewer above. onSelectFile mirrors the grep callback minus the
           line (a browse has no line to scroll to). WARDEN-563: scoped to the
           right-clicked pane's chat (actingChat), not the focused pane. */}
-      {actingChat && (
+      {fileTools && actingChat && (
         <FileBrowserDialog
           chatId={actingChat.id}
           cwd={actingChat.cwd}
@@ -577,7 +584,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
       )}
 
       {/* File Path Entry Dialog — shadcn Dialog + Input + Button (WARDEN-68) */}
-      <Dialog
+      {fileTools && <Dialog
         open={filePromptOpen}
         onOpenChange={(open) => {
           if (!open) {
@@ -611,7 +618,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
             <Button onClick={handleOpenFile}>Open</Button>
           </DialogFooter>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
     </div>
   );
 }

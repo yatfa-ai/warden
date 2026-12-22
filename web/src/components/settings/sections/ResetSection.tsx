@@ -29,6 +29,8 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Separator } from '@/components/ui/separator';
 import { SettingsSection } from '../SettingsSection';
 import { resetUiPrefsToDefaults } from '@/lib/resetUiPrefs';
+import { useFeatures } from '@/lib/appConfigHooks';
+import { resetCopy } from '@/components/settings/resetCopy';
 
 export interface ResetSectionProps {
   // True while the backend-config reset round-trip (POST /api/config/reset) is
@@ -47,6 +49,9 @@ export function ResetSection({ resettingBackend, onResetBackendConfig }: ResetSe
   // kills, not about reverting your own tuning).
   const [resetPrefsOpen, setResetPrefsOpen] = useState(false);
   const [resetBackendOpen, setResetBackendOpen] = useState(false);
+  // WARDEN-2226: the reset copy names only what the user can currently see — a
+  // feature that is switched off is not mentioned (see resetCopy).
+  const copy = resetCopy(useFeatures());
 
   // Confirm the workspace-preserving prefs reset: calls lib/resetUiPrefs
   // (which snaps every pref to its default in the store, where the always-mounted
@@ -77,7 +82,7 @@ export function ResetSection({ resettingBackend, onResetBackendConfig }: ResetSe
             <div className="flex flex-col gap-1">
               <span className="text-sm font-medium">Reset appearance &amp; UI preferences</span>
               <span className="text-xs text-muted-foreground">
-                Resets client-side appearance, terminal, new-chat, and behavior preferences to their defaults. This also reverts your instruction snippets to the four starters (any snippet you wrote or edited is lost), and clears your per-host display labels — this cannot be undone. Your open tabs, panes, focus, and panel layout are preserved. Does not touch backend configuration.
+                {copy.prefsInline}
               </span>
             </div>
             <div>
@@ -96,7 +101,7 @@ export function ResetSection({ resettingBackend, onResetBackendConfig }: ResetSe
             <div className="flex flex-col gap-1">
               <span className="text-sm font-medium">Reset backend configuration to defaults</span>
               <span className="text-xs text-muted-foreground">
-                Restores every backend setting (webhook, telemetry, observer, hosts, attention thresholds, token budget, and more) to its defaults, including the write-only secrets (observer, webhook, and telemetry auth tokens) that have no other clear button. This also deletes your watch patterns (alert rules) and resets the tmux session name. Applies instantly — no Save needed. Pinned chats, agent notes, and session tags are preserved.
+                {copy.backendInline}
               </span>
             </div>
             <div>
@@ -117,7 +122,7 @@ export function ResetSection({ resettingBackend, onResetBackendConfig }: ResetSe
         open={resetPrefsOpen}
         onOpenChange={(o) => { if (!o) setResetPrefsOpen(false); }}
         title="Reset appearance & UI preferences?"
-        description="Resets all client-side appearance, terminal, new-chat, and behavior preferences to their defaults. Your instruction snippets revert to the four starters (any snippet you wrote or edited is lost, and any starter you deleted comes back), and your per-host display labels are cleared. This action cannot be undone. Your open tabs, panes, focus, and panel layout are preserved. Backend configuration is not touched."
+        description={copy.prefsDialog}
         confirmLabel="Reset"
         cancelLabel="Cancel"
         destructive
@@ -128,7 +133,7 @@ export function ResetSection({ resettingBackend, onResetBackendConfig }: ResetSe
         open={resetBackendOpen}
         onOpenChange={(o) => { if (!o) setResetBackendOpen(false); }}
         title="Reset backend configuration to defaults?"
-        description="This instantly restores every backend setting to its defaults and clears the write-only auth tokens (observer, webhook, telemetry). Your watch patterns (alert rules) and hosts list are deleted, and the tmux session name reverts to its default — bare-tmux chats using a custom session name will stop resolving until you set it again. Attention thresholds, token budget, and all other backend preferences also revert. This action cannot be undone. Pinned chats, agent notes, and session tags are preserved."
+        description={copy.backendDialog}
         confirmLabel="Reset backend"
         cancelLabel="Cancel"
         destructive
