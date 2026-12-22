@@ -118,6 +118,15 @@ export type FleetPanelId = 'activity' | 'state' | 'commits';
  * there (WARDEN-832: "ephemeral component state → useState") — moving it here
  * would buy nothing and cost a global re-render.
  */
+/**
+ * WARDEN-2226 — side panels that are not rendered at all because their
+ * experimental feature is switched off. Layout math treats them as collapsed.
+ */
+export interface HiddenPanels {
+  observer?: boolean;
+  health?: boolean;
+}
+
 export interface UiStoreState {
   /**
    * The user-authored instruction library (WARDEN-323). Read by the pane
@@ -475,8 +484,11 @@ export interface UiStoreState {
    * re-clamp entry point for every change in available/visible layout space
    * (window resize, health toggle, side-panel collapse/expand — WARDEN-183).
    * windowWidth is a parameter so the store never touches `window` itself.
+   * `hidden` (WARDEN-2226) names panels that are not on screen at all because
+   * their experimental feature is off: they count as collapsed here, whatever
+   * their persisted collapse flag says, so a hidden panel reserves no width.
    */
-  reclampPanelWidths: (windowWidth: number) => void;
+  reclampPanelWidths: (windowWidth: number, hidden?: HiddenPanels) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setObserverCollapsed: (collapsed: boolean) => void;
   setHealthCollapsed: (collapsed: boolean) => void;
@@ -1409,15 +1421,15 @@ export function createUiStore(seed: UiStoreSeed = {}) {
     observerWidth: seed.observerWidth ?? persisted.observerWidth ?? 380,
     setSidebarWidth: (sidebarWidth) => set({ sidebarWidth }),
     setObserverWidth: (observerWidth) => set({ observerWidth }),
-    reclampPanelWidths: (windowWidth) => {
+    reclampPanelWidths: (windowWidth, hidden) => {
       const s = get();
       const clamped = clampLayoutWidths(
         { sidebar: s.sidebarWidth, observer: s.observerWidth },
         {
           windowWidth,
-          healthCollapsed: s.healthCollapsed,
+          healthCollapsed: s.healthCollapsed || hidden?.health === true,
           sidebarCollapsed: s.sidebarCollapsed,
-          observerCollapsed: s.observerCollapsed,
+          observerCollapsed: s.observerCollapsed || hidden?.observer === true,
         },
       );
       // ONE set: a subscriber never sees a half-clamped pair.
@@ -2344,7 +2356,7 @@ export function useSetObserverWidth(): (width: number) => void {
   return useUiStore((s) => s.setObserverWidth);
 }
 
-export function useReclampPanelWidths(): (windowWidth: number) => void {
+export function useReclampPanelWidths(): (windowWidth: number, hidden?: HiddenPanels) => void {
   return useUiStore((s) => s.reclampPanelWidths);
 }
 

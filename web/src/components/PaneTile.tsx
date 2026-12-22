@@ -9,7 +9,7 @@ import { openExternalUrl, forwardPaneMetrics } from '@/lib/electron';
 import type { Chat } from '@/lib/types';
 import { findPathCandidates } from '@/lib/path-links';
 import { findUrlCandidates, maskUrls, maskSpans } from '@/lib/url-links';
-import { useIssueLinksEnabled, useIssueLinkTrackers, useShowHostTags } from '@/lib/appConfigHooks';
+import { useIssueLinksEnabled, useIssueLinkTrackers, useShowHostTags, useFeature } from '@/lib/appConfigHooks';
 import { findIssueCandidates, issueTrackerUrl, paneIssueEntryFor, shouldResolvePaneProject, type IssueLinkEntry } from '@/lib/issue-links';
 import { hostTagOf } from '@/lib/chatDisplay';
 import { useHostLabels, usePaneAgentExit, useMarkPaneAgentLive, useMarkPaneAgentExited } from '@/lib/uiStore';
@@ -179,6 +179,15 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
   // than threaded App → PaneGrid → here (PaneGrid's own prop comment called that
   // hop a "pure pass-through"). Read-only — Settings owns the CRUD.
   const snippets = useSnippets();
+  // WARDEN-2226: three experimental features surface in a pane — the Snippets
+  // submenu, the Download (pane export) button and menu item, and the file tools
+  // (Browse / Search / Open-file menu items, and Ctrl+click on a path in the
+  // terminal). Each is invisible AND inert while its switch is off.
+  const snippetsOn = useFeature('snippets');
+  const paneExportOn = useFeature('paneExport');
+  const fileToolsOn = useFeature('fileTools');
+  const fileToolsRef = useRef(fileToolsOn);
+  fileToolsRef.current = fileToolsOn;
   // WARDEN-920: there is deliberately NO `fitRef` here any more. The FitAddon is
   // reachable only through the scheduler below, so no call site can reach around
   // the coalescer and call fit() directly — which is exactly how the un-debounced
@@ -786,7 +795,9 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
         // candidates can never land inside a URL — the matcher-level precedence.
         // (Feeding it the already-masked line is equivalent: maskUrls is
         // idempotent — masking a masked line finds nothing new to blank.)
-        const candidates = findPathCandidates(urlMasked);
+        // WARDEN-2226: with the file tools off no path is a link at all — which
+        // also means no /api/file-exists probe (a remote command) per path-shaped token.
+        const candidates = fileToolsRef.current ? findPathCandidates(urlMasked) : [];
         // WARDEN-1388: the issue matcher runs over the line with URL spans AND
         // path-candidate spans blanked (mask-then-subtract, the established
         // same-length trick) — an issue candidate can never overlap a URL or
@@ -1344,9 +1355,11 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
         {hasNew && <span className="text-[9px] text-cyan-400 bg-cyan-500/10 px-1 rounded animate-pulse">new</span>}
         <Btn title="search" active={showSearch} onClick={() => setShowSearch(!showSearch)}>⌕</Btn>
         <Btn title="clear" onClick={() => termRef.current?.clear()}>⊘</Btn>
-        <Btn title="download as text file" onClick={downloadPane} disabled={downloading || !chat}>
-          {downloading ? '⋯' : '⬇'}
-        </Btn>
+        {paneExportOn && (
+          <Btn title="download as text file" onClick={downloadPane} disabled={downloading || !chat}>
+            {downloading ? '⋯' : '⬇'}
+          </Btn>
+        )}
         <Btn title="force-kill tmux session" onClick={onKill}>⏹</Btn>
         <Btn title="smaller font" onClick={() => onFontSizeChange(Math.max(8, safeFontSize - 1))}>A−</Btn>
         <Btn title="bigger font" onClick={() => onFontSizeChange(Math.min(24, safeFontSize + 1))}>A+</Btn>
@@ -1507,7 +1520,7 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
             one-click SEND to THIS pane's agent via /api/send (no confirm step —
             the action targets exactly one visible agent). Hidden when the
             library is empty (WARDEN-103). */}
-        {snippets.length > 0 && (
+        {snippetsOn && snippets.length > 0 && (
           <ContextMenuSub>
             <ContextMenuSubTrigger>Snippets</ContextMenuSubTrigger>
             <ContextMenuSubContent>
@@ -1519,7 +1532,7 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
             </ContextMenuSubContent>
           </ContextMenuSub>
         )}
-        <ContextMenuItem disabled={downloading || !chat} onSelect={() => downloadPane()}>Download</ContextMenuItem>
+        {paneExportOn && <ContextMenuItem disabled={downloading || !chat} onSelect={() => downloadPane()}>Download</ContextMenuItem>}
         <ContextMenuItem variant="destructive" onSelect={() => onKill()}>Force-kill</ContextMenuItem>
         <ContextMenuItem onSelect={() => onFontSizeChange(Math.max(8, safeFontSize - 1))}>Smaller font</ContextMenuItem>
         <ContextMenuItem onSelect={() => onFontSizeChange(Math.min(24, safeFontSize + 1))}>Bigger font</ContextMenuItem>
@@ -1532,9 +1545,13 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
             WARDEN-573 adds 📂 browse as a third sibling — discover a file by
             position (browse dirs) rather than by content (search) or known path
             (file). Order mirrors the discovery matrix: browse → search → file. */}
-        <ContextMenuItem disabled={!chat} onSelect={() => onBrowseFiles()}>Browse files in directory</ContextMenuItem>
-        <ContextMenuItem disabled={!chat} onSelect={() => onSearchWorkspace()}>Search workspace files</ContextMenuItem>
-        <ContextMenuItem disabled={!chat} onSelect={() => onOpenFileFromDir()}>Open file from directory</ContextMenuItem>
+        {fileToolsOn && (
+          <>
+            <ContextMenuItem disabled={!chat} onSelect={() => onBrowseFiles()}>Browse files in directory</ContextMenuItem>
+            <ContextMenuItem disabled={!chat} onSelect={() => onSearchWorkspace()}>Search workspace files</ContextMenuItem>
+            <ContextMenuItem disabled={!chat} onSelect={() => onOpenFileFromDir()}>Open file from directory</ContextMenuItem>
+          </>
+        )}
         {/* WARDEN-543: per-pane split — spawn a shell on THIS pane's host/cwd
             (not the focused pane's). Grouped with the pane-lifecycle actions
             (Maximize / Close). Guarded like Download (disabled when this pane
@@ -1547,7 +1564,7 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
       {/* WARDEN-227: per-pane file viewer opened by Ctrl/Cmd+clicking a path in
           this pane's own terminal. Bound to THIS pane's chat so the file resolves
           against this pane's cwd, not necessarily the focused pane. */}
-      {chat && (
+      {fileToolsOn && chat && (
         <FileViewer
           chatId={chat.id}
           filePath={viewerPath}

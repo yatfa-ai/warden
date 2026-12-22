@@ -105,6 +105,9 @@ const GET_TOP_LEVEL_KEYS = [
   // order, they extend its tail.
   'issueLinksEnabled',
   'issueLinkTrackers',
+  // WARDEN-2226 — one more ADDITIVE tail entry: the experimental-feature
+  // switchboard (every non-core feature, all OFF by default). Order 45.
+  'experimentalFeatures',
 ];
 
 // The EXACT nested llm key order GET emits today.

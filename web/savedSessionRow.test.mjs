@@ -169,6 +169,16 @@ test('respawn only on a stopped row that has an onRespawn handler', () => {
   assert.equal(has(render({ onRespawn: noop }, { active: null }).html, sel), false, 'null is working');
 });
 
+test('Notes feature off (WARDEN-2226): no onSetNote ⇒ no note button, marker or text, even if a note is stored — delete and rename stay', () => {
+  const r = render({ onSetNote: undefined, note: 'remember me' });
+  assert.equal(has(r.html, 'aria-label="add note"'), false);
+  assert.equal(has(r.html, 'aria-label="edit note"'), false);
+  assert.equal(has(r.html, 'data-icon="StickyNote"'), false, 'no sticky-note icon anywhere');
+  assert.equal(has(r.html, 'remember me'), false, 'the stored note is not rendered');
+  assert.ok(has(r.html, 'aria-label="delete this saved session"'), 'the rest of the row is untouched');
+  assert.ok(has(r.html, 'aria-label="rename session"'));
+});
+
 test('delete is always present; note button label/tooltip flips with a note; header note marker only with a note', () => {
   for (const active of [true, false]) {
     const r = render({}, { active });

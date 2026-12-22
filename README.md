@@ -4,15 +4,16 @@
 
 [![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](LICENSE)
 
-Yatfa Warden is a desktop dashboard for **AI agent chats** — see every agent's live output, type directly into any of them, and manage sessions across multiple hosts. Works with [yatfa](https://yatfa.com) agents (auto-discovered) or any SSH + tmux terminal.
+Yatfa Warden is a desktop terminal for people whose **AI agents run on several machines** — open every agent's live terminal side by side, type directly into any of them, and manage sessions across multiple hosts. Works with [yatfa](https://yatfa.com) agents (auto-discovered) or any SSH + tmux terminal.
 
 ## Features
 
-- **Live agent panes** — real interactive terminals (xterm.js). Every agent's full TUI, colors, cursor. Type directly.
-- **Cross-host** — agents spread across servers? One sidebar, every host, every agent.
-- **Session resume** — pick from your Claude Code history on any host, click to resume.
-- **The Observer** — an AI assistant that watches your agents, summarizes what's happening, and drafts directives you approve before they reach an agent.
-- **Spawn / kill / hide** — spawn new Claude Code sessions or shells on any host. Force-kill stuck sessions. Hide agents you don't watch often.
+- **Live terminals** — real interactive terminals (xterm.js). Every agent's full TUI, colors, cursor. Type directly.
+- **Many at once** — several terminals in one window; expand one to fill it and restore the grid; group them into tabs.
+- **Cross-host** — agents spread across servers? One sidebar, every host, open a terminal on any of them.
+- **Image paste** — paste an image into a terminal, including one running inside Docker.
+- **Search** — search inside a terminal, or across every open terminal from the header.
+- **Spawn / kill** — spawn shells on any host. Force-kill stuck sessions.
 - **100% local** — no cloud, no sync, no third-party analytics. Optional, off-by-default telemetry (anonymous errors/crashes) can send to a self-hosted receiver only if you turn it on. Your credentials stay on your machine.
 
 ## Quick start
@@ -40,19 +41,21 @@ than the auto-detected PowerShell/cmd.)
 ```
 ┌─────────────────────────────────────────────────┐
 │ Yatfa Warden                                     │
-│┌──────────┬──────────────────────┬─────────────┐│
-││ sidebar  │  agent panes          │ observer    ││
-││          │                       │             ││
-││ ▸ host-1 │  ┌──────────────────┐ │  🤖 summary ││
-││   agent-1│  │ agent-1           │ │  + draft    ││
-││   agent-2│  │ ❯ working…        │ │  directive  ││
-││ ▸ host-2 │  └──────────────────┘ │             ││
-││   shell  │  ┌──────────────────┐ │  [approve]   ││
-││          │  │ agent-2           │ │  [decline]   ││
-││ + new    │  │ ❯ idle            │ │             ││
-│└──────────┴──────────────────────┴─────────────┘│
+│┌──────────┬────────────────────────────────────┐│
+││ sidebar  │  terminals                          ││
+││          │                                     ││
+││ ▸ host-1 │  ┌──────────────────┐ ┌───────────┐ ││
+││   agent-1│  │ agent-1           │ │ agent-2    │ ││
+││   agent-2│  │ ❯ working…        │ │ ❯ idle     │ ││
+││ ▸ host-2 │  └──────────────────┘ └───────────┘ ││
+││   shell  │                                     ││
+││          │                                     ││
+││ + new    │                                     ││
+│└──────────┴────────────────────────────────────┘│
 └─────────────────────────────────────────────────┘
 ```
+
+Warden opens as a terminal and nothing else. Features outside that core — for example the Observer, fleet and health views, token budgets, snippets, the git client and collections — are off by default and can be turned on one at a time in **Settings → Experimental**. Nothing is removed; turning a feature off hides it and stops its background work, and turning it back on returns it as it was.
 
 Each agent runs in a **tmux session** (inside a Docker container for yatfa, or directly on a host). Yatfa Warden attaches to those sessions over SSH and streams them to your browser as live terminals.
 
@@ -62,8 +65,7 @@ Edit `~/.yatfa-warden/config.json`:
 ```jsonc
 {
   "hosts": ["my-server"],   // SSH aliases from ~/.ssh/config
-  "tmuxSession": "agent",   // tmux session name (yatfa default: "agent")
-  "pins": []                // chats to surface first
+  "tmuxSession": "agent"    // tmux session name (yatfa default: "agent")
 }
 ```
 
@@ -77,7 +79,6 @@ warden tail <id>               # print current pane
 warden send <id> "message"     # send a chat message
 warden attach <id>             # full interactive attach
 warden ui                      # launch the web dashboard
-warden observe                 # CLI observer (meta-chat)
 ```
 
 ## Troubleshooting: the app felt frozen
@@ -120,7 +121,6 @@ Stack: **Node.js** (backend: Express, ws, node-pty) + **React + TypeScript + Tai
 - **100% local.** Runs entirely on your machine. No data leaves your computer unless you explicitly opt into optional telemetry (off by default).
 - **Credentials stay yours.** API keys, SSH keys — all stay in the app process.
 - **No remote access.** Binds to localhost only.
-- **Human-in-the-loop.** The observer drafts directives, but **you approve every one**.
 
 ## License
 

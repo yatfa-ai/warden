@@ -42,7 +42,7 @@ rmSync(tmpDir, { recursive: true, force: true });
 // The 13 rail section ids (SettingsPage.tsx SETTINGS_SECTIONS), split by the
 // classification under test. Listed literally rather than imported so a silent
 // re-classification of a section is caught here rather than sailing through.
-const CLIENT_IDS = ['appearance', 'newchats', 'snippets'];
+const CLIENT_IDS = ['appearance', 'newchats', 'snippets', 'experimental']; // experimental: WARDEN-2226
 const SERVER_IDS = [
   'hosts', 'observer', 'safety', 'attention', 'tokenbudget', 'performance',
   'telemetry', 'display', 'patterns', 'notifications',

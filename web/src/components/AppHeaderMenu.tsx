@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu';
+import { useFeatures } from '@/lib/appConfigHooks';
 import { getFeatureUsageSampler } from '@/lib/featureUsageTelemetry';
 import {
   useSidebarCollapsed, useObserverCollapsed, useHealthCollapsed,
@@ -29,6 +30,8 @@ export function AppHeaderMenu({ children }: { children: ReactNode }) {
   const setHealthCollapsed = useSetHealthCollapsed();
   const setGlobalSearchOpen = useSetGlobalSearchOpen();
   const setSettingsOpen = useSetSettingsOpen();
+  // WARDEN-2226: the Health and Observer items exist only while their feature is on.
+  const { fleetHealth, observer } = useFeatures();
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -38,8 +41,8 @@ export function AppHeaderMenu({ children }: { children: ReactNode }) {
       </ContextMenuTrigger>
       <ContextMenuContent>
         <ContextMenuItem onSelect={() => { toggleSidebar(); }}>{sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}</ContextMenuItem>
-        <ContextMenuItem onSelect={() => { if (healthCollapsed) getFeatureUsageSampler().sampler.recordFeatureUse('panel-expand-health'); setHealthCollapsed(!healthCollapsed); }}>{healthCollapsed ? 'Show Health panel' : 'Hide Health panel'}</ContextMenuItem>
-        <ContextMenuItem onSelect={() => { toggleObserver(); }}>{observerCollapsed ? 'Show observer' : 'Hide observer'}</ContextMenuItem>
+        {fleetHealth && <ContextMenuItem onSelect={() => { if (healthCollapsed) getFeatureUsageSampler().sampler.recordFeatureUse('panel-expand-health'); setHealthCollapsed(!healthCollapsed); }}>{healthCollapsed ? 'Show Health panel' : 'Hide Health panel'}</ContextMenuItem>}
+        {observer && <ContextMenuItem onSelect={() => { toggleObserver(); }}>{observerCollapsed ? 'Show observer' : 'Hide observer'}</ContextMenuItem>}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => setGlobalSearchOpen(true)}>Search…</ContextMenuItem>
         <ContextMenuItem onSelect={() => { getFeatureUsageSampler().sampler.recordFeatureUse('settings'); setSettingsOpen(true); }}>Settings…</ContextMenuItem>

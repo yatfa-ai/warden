@@ -6,11 +6,15 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { EditableContextMenu } from '@/components/ui/editable-context-menu';
 import { cn } from '@/lib/utils';
+import { useFeatures } from '@/lib/appConfigHooks';
 import { SettingsSection } from '../SettingsSection';
 import { ConfigResetToDefaultButton } from '../rows/ResetToDefaultButton';
 import { type ConfigData, type SetConfig } from '../types';
 
 export function PerformanceSection({ config, setConfig, hidden }: { config: ConfigData; setConfig: SetConfig; hidden: boolean }) {
+  // WARDEN-2226: the companion-removal note points at the Health panel only while
+  // the Fleet and health views are switched on.
+  const features = useFeatures();
   return (
     <SettingsSection title="Performance" className={hidden ? 'hidden' : undefined}>
       <div className="flex items-center gap-2">
@@ -37,7 +41,7 @@ export function PerformanceSection({ config, setConfig, hidden }: { config: Conf
         Route remote host operations — tmux discovery, pane capture with live delta
         push, session spawn/kill/resize, text and keystroke send, liveness/ping,
         interactive terminal attach, exec, file writes, plus the script-delivery legs
-        (git routes, file read/exists, session search/read, observer tails, claude
+        (session search/read, claude
         detection) — through a single persistent SSH channel instead of a fresh ssh
         process per operation, so the per-op ssh process count on remote hosts drops
         to near zero. Takes effect on the next operation. Local hosts are unaffected
@@ -96,7 +100,7 @@ export function PerformanceSection({ config, setConfig, hidden }: { config: Conf
             the removal. Taking the host off this list is therefore also the one
             gesture that lets warden install the companion again. */}
         <p className="text-xs text-muted-foreground">
-          Removing a host's companion (Health → host row → <em>Remove companion</em>) also adds
+          Removing a host's companion{features.fleetHealth && <> (Health → host row → <em>Remove companion</em>)</>} also adds
           it here, so warden does not re-install the binary on the next poll. Take the host
           off this list to let it install the companion again.
         </p>

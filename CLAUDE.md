@@ -42,6 +42,15 @@ auto-detected (PowerShell, else `%ComSpec%`). Remote/docker/yatfa are untouched.
 
 **Resume** (`/api/resume`): spawn `claude --resume <id>` in tmux. Per-host Claude Code sessions listed lazily (`/api/claude-sessions?host=`).
 
+## Experimental features — off by default (WARDEN-2226)
+Warden opens as a terminal and nothing else. Every non-core feature (Observer, fleet/health, token budgets, cross-agent diff,
+snippets, patterns, attention, Claude resume, pane export, git client, collections, tags, pins, notes, file tools) sits behind a
+switch in **Settings → Experimental**, all OFF by default. The switches are the backend config field `experimentalFeatures`
+(`src/experimental.js` is the one registry; `web/src/lib/experimentalFeatures.ts` mirrors its ids, pinned by a test). The client
+reads them with `useFeature(id)` / `useFeatures()` (`appConfigHooks.ts`); server sweeps ask `isFeatureOn(cfg, id)`.
+A switch only shows/hides a feature and starts/stops its work — it never deletes data. **A new non-core feature must register
+there and gate every surface (panel, header, menu, shortcut, search result, poller, background sweep).**
+
 ## Observer — the "meta chat"
 An LLM agent layered on the control plane. Tools: `list_chats`, `read_chat`, `send_directive`. Draft-then-confirm: every send is gated by human approval.
 

@@ -132,6 +132,25 @@ const OPTION_DATA_MODULES = [
     load: true,
     minLabels: 2,
   },
+  // WARDEN-2226 — the Experimental tab's switches and their two group headings
+  // are authored in the experimentalFeatures data module and mapped over by
+  // ExperimentalSection.
+  {
+    module: resolve(__dirname, 'src/lib/experimentalFeatures.ts'),
+    exportName: 'FEATURES',
+    section: 'experimental',
+    renderedIn: 'ExperimentalSection.tsx',
+    load: true,
+    minLabels: 15,
+  },
+  {
+    module: resolve(__dirname, 'src/lib/experimentalFeatures.ts'),
+    exportName: 'FEATURE_GROUPS',
+    section: 'experimental',
+    renderedIn: 'ExperimentalSection.tsx',
+    load: true,
+    minLabels: 2,
+  },
 ];
 
 /** The labels each data module ships, as [label, sourceDescriptor] pairs. */
@@ -188,6 +207,7 @@ const SECTION_FILES = {
   snippets: 'SnippetsSection.tsx',
   patterns: 'PatternsSection.tsx',
   notifications: 'NotificationsSection.tsx',
+  experimental: 'ExperimentalSection.tsx',
 };
 
 const SHIPPED_LABELS = [
@@ -325,6 +345,25 @@ const SHIPPED_LABELS = [
   // toggles went with their guess buckets).
   ['notifications', 'Stuck'],
   ['notifications', 'Finished'],
+  // WARDEN-2226 — Settings → Experimental: every switch label and group heading,
+  // authored in the lib/experimentalFeatures.ts data module.
+  ['experimental', 'Observer', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Fleet and health views', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Token budgets', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Cross-agent diff', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Snippets', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Patterns', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Attention', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Claude session resume', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Pane export', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Git client', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Collections', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Tags', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Pins', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Notes', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'File tools', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Not part of the terminal core', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'Wanted, but not working yet', 'src/lib/experimentalFeatures.ts'],
 ];
 
 // --- Guard 1 (corpus -> source): the table describes rows that really render --
@@ -535,6 +574,16 @@ function literalIds(source) {
 // purpose: their keys are the user's own configured hosts, not a static set, so
 // no corpus row anchors to them (those rows carry no anchorId at all).
 const DYNAMIC_ANCHOR_SOURCES = [
+  {
+    // ExperimentalSection (WARDEN-2226): `id={`experimental-${f.id}`}` over the
+    // FEATURES registry (lib/experimentalFeatures.ts).
+    section: 'experimental',
+    requires: /id=\{`experimental-\$\{f\.id\}`\}/,
+    keysFrom: resolve(__dirname, 'src/lib/experimentalFeatures.ts'),
+    keyPattern: /\{ id: '([A-Za-z]+)', group:/g,
+    idFor: (k) => `experimental-${k}`,
+    minKeys: 15,
+  },
   {
     // NotificationsSection: `id={`attention-state-${k}`}` over the inline
     // pane-state array (`{ k: 'stuck', label: 'Stuck', … }`).
@@ -954,4 +1003,59 @@ test('search preserves the declared section order', () => {
   const order = SETTINGS_SECTIONS.map((s) => s.id);
   const got = ids('e'); // a broad query hitting most sections
   assert.deepEqual(got, order.filter((id) => got.includes(id)));
+});
+
+// --- WARDEN-2226: a switched-off feature is not part of Settings -------------
+// The search is gated by the same facts SettingsPage uses to mount sections: a
+// section whose feature is off is neither listed nor matched, and a Notifications
+// row tied to a feature matches only while that feature is on.
+const gateWith = (on) => ({
+  sectionVisible: (id) => {
+    const need = { observer: 'observer', attention: 'attention', tokenbudget: 'tokenBudget', snippets: 'snippets', patterns: 'patterns' }[id];
+    return need === undefined || on.includes(need);
+  },
+  featureOn: (f) => on.includes(f),
+});
+
+test('feature sections are neither listed nor searchable while their feature is off', () => {
+  const gate = gateWith([]);
+  const listed = searchSections('', gate).map((s) => s.id);
+  for (const id of ['observer', 'attention', 'tokenbudget', 'snippets', 'patterns']) {
+    assert.equal(listed.includes(id), false, `${id} is not listed`);
+  }
+  for (const id of ['hosts', 'safety', 'performance', 'telemetry', 'display', 'appearance', 'newchats', 'notifications', 'experimental']) {
+    assert.ok(listed.includes(id), `${id} stays listed`);
+  }
+  // Their row text does not find them any more …
+  for (const [q, section] of [['Auto-start Observer', 'observer'], ['Warning after', 'attention'], ['token budget threshold', 'tokenbudget'], ['New snippet name', 'snippets'], ['New pattern expression', 'patterns']]) {
+    assert.equal(searchSections(q, gate).map((s) => s.id).includes(section), false, `"${q}" must not find ${section}`);
+  }
+  // … but the same query finds it once the feature is on.
+  assert.ok(searchSections('Auto-start Observer', gateWith(['observer'])).map((s) => s.id).includes('observer'));
+  assert.ok(searchSections('New snippet name', gateWith(['snippets'])).map((s) => s.id).includes('snippets'));
+});
+
+test('Notifications rows tied to a feature match only while that feature is on', () => {
+  const only = (q, on) => searchSections(q, gateWith(on)).map((s) => s.id).includes('notifications');
+  assert.equal(only('webhook', []), false, 'webhook rows are part of Settings only with Attention or Token budget');
+  assert.equal(only('webhook', ['attention']), true);
+  assert.equal(only('webhook', ['tokenBudget']), true);
+  assert.equal(only('Observer events', []), false);
+  assert.equal(only('Observer events', ['observer']), true);
+  assert.equal(only('Finished', []), false);
+  assert.equal(only('Finished', ['attention']), true);
+  // Terminal-core rows are always there.
+  assert.equal(only('Chat operations', []), true);
+  assert.equal(only('Success messages', []), true);
+});
+
+test('with no gate (every pre-existing caller) the full corpus is searched unchanged', () => {
+  assert.deepEqual(searchSections('webhook').map((s) => s.id), searchSections('webhook', {}).map((s) => s.id));
+  assert.ok(ids('webhook').includes('notifications'));
+});
+
+test('highlight anchors follow the same gate: a hidden row is never an anchor', () => {
+  const find = (q, on) => searchSectionsWithRows(q, gateWith(on)).find((m) => m.section.id === 'notifications');
+  assert.equal(find('Observer events', []), undefined);
+  assert.deepEqual(find('Observer events', ['observer']).matchedAnchors, ['notifyObserver']);
 });

@@ -20,6 +20,14 @@
  */
 export interface UseVisiblePollerOptions {
   /**
+   * WARDEN-2226 — when explicitly `false` the poller is NOT STARTED: no mount-poll,
+   * no interval, no visibility listener. How a switched-off experimental feature
+   * stops its polling entirely rather than polling and discarding the answer.
+   * Absent (or `true`) is today's behaviour. Callers list the flag in their `deps`
+   * so flipping it tears the poller down / builds it up like any other dependency.
+   */
+  enabled?: boolean;
+  /**
    * If set, the interval tick also fires while the tab is HIDDEN whenever this
    * returns true. Models the WARDEN-259 away-alert case: a poller that must keep
    * running while the human is away so an "increase-while-hidden" alert has a
@@ -83,6 +91,7 @@ export function createVisiblePoller(
   opts: UseVisiblePollerOptions | undefined,
   env: VisiblePollerEnv,
 ): () => void {
+  if (opts?.enabled === false) return () => {};
   const runWhileHidden = opts?.runWhileHidden;
   // Mount-poll: unconditional on setup. The originals called fn() on mount
   // regardless of visibility; App.tsx is the sole exception, via mountPoll:false.

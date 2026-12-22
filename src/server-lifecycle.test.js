@@ -47,7 +47,7 @@ describe('cross-host lifecycle poll — drains agent_ended when the catalog empt
     const wdir = path.join(tempHome, '.yatfa-warden');
     fs.mkdirSync(wdir, { recursive: true });
     // No remote hosts → the lifecycle poll's only source is the local catalog.
-    fs.writeFileSync(path.join(wdir, 'config.json'), JSON.stringify({ hosts: [] }) + '\n');
+    fs.writeFileSync(path.join(wdir, 'config.json'), JSON.stringify({ hosts: [], experimentalFeatures: { observer: true } }) + '\n');
     catPath = path.join(wdir, 'chats.json');
     activityPath = path.join(wdir, 'activity.jsonl');
     seedCatalog([]);

@@ -24,6 +24,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { toast } from 'sonner';
 import {
   buildAttentionRollup,
+  EMPTY_ATTENTION_ROLLUP,
   isDoneTransition,
   type AttentionRollup,
 } from '@/lib/attentionRollup';
@@ -177,6 +178,10 @@ export function useAttentionRollup(
   // document.visibilityState passed at the call site (hidden → always fire). Trailing
   // + optional so existing call sites stay compatible.
   focusedPaneKey?: string | null,
+  // WARDEN-2226: the Attention experimental feature switch. Off (the default) →
+  // none of the three pollers start (no /api/health, /api/activity/stats or
+  // /api/agent-states traffic, no remote capture) and the rollup stays empty.
+  enabled: boolean = true,
 ): AttentionRollupState {
   // WARDEN-1408 (roadmap WARDEN-1204 slice 11; the watch set joined in WARDEN-1506,
   // slice 20): the PERSISTED prefs this hook gates on are subscribed from the shared uiStore instead of arriving as
@@ -609,8 +614,9 @@ export function useAttentionRollup(
   // originally motivated the relaxation is retired, but changing when the poll
   // runs would change what the passive readout shows for the same fleet state,
   // and this slice preserves that byte-for-byte.
-  useVisiblePoller(fetchHealthStats, HEALTH_POLL_MS, [fetchHealthStats, attentionDesktopAlerts], {
+  useVisiblePoller(fetchHealthStats, HEALTH_POLL_MS, [fetchHealthStats, attentionDesktopAlerts, enabled], {
     runWhileHidden: () => attentionDesktopAlerts,
+    enabled,
   });
 
   // Pane states on the dedicated ~30s cadence (WARDEN-344). Classifies the OPEN
@@ -629,8 +635,8 @@ export function useAttentionRollup(
   useVisiblePoller(
     fetchAgentStates,
     AGENT_STATE_POLL_MS,
-    [fetchAgentStates, attentionDesktopAlerts, openPanes, watchedChats],
-    { runWhileHidden: () => attentionDesktopAlerts || watchedChats.length > 0 },
+    [fetchAgentStates, attentionDesktopAlerts, openPanes, watchedChats, enabled],
+    { runWhileHidden: () => attentionDesktopAlerts || watchedChats.length > 0, enabled },
   );
 
   // Fleet sweep on a DEDICATED slow cadence (~90s — distinct from the 30s open∪watched
@@ -643,8 +649,9 @@ export function useAttentionRollup(
   // opening/watching a pane (which SHRINKS the sweep set) never rebuilds this slow
   // cadence — responsiveness for those panes is the 30s poll's job; this is the
   // background sweep for everything else. (Consolidated WARDEN-753.)
-  useVisiblePoller(fetchFleetStates, FLEET_SWEEP_POLL_MS, [fetchFleetStates, attentionDesktopAlerts], {
+  useVisiblePoller(fetchFleetStates, FLEET_SWEEP_POLL_MS, [fetchFleetStates, attentionDesktopAlerts, enabled], {
     runWhileHidden: () => attentionDesktopAlerts,
+    enabled,
   });
 
   // Derive the rollup from the three signals + the per-state toggle. useMemo so a
@@ -705,5 +712,10 @@ export function useAttentionRollup(
     if (map) saveStateEnteredAt(Object.fromEntries(map));
   }, [agentStates, fleetSweepStates]);
 
+  // WARDEN-2226: switched off, the hook reports nothing — whatever a previous
+  // (enabled) stretch left in state is not served as a live rollup.
+  if (!enabled) return { rollup: EMPTY_ATTENTION_ROLLUP, loading: false, watchedStates: NO_WATCHED_STATES };
   return { rollup, loading, watchedStates };
 }
+
+const NO_WATCHED_STATES: AgentStateRow[] = [];

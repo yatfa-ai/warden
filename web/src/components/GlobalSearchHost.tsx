@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { GlobalSearchDialog } from '@/components/GlobalSearchDialog';
 import { SessionTranscriptViewer } from '@/components/SessionTranscriptViewer';
 import { getFeatureUsageSampler } from '@/lib/featureUsageTelemetry';
-import { useMarkdownIssueEntries } from '@/lib/appConfigHooks';
+import { useMarkdownIssueEntries, useFeature } from '@/lib/appConfigHooks';
 import { uiStore, useGlobalSearchOpen, useSetGlobalSearchOpen } from '@/lib/uiStore';
 
 // WARDEN-1620 (client-state slice 37): the whole global-search surface, extracted
@@ -19,6 +19,9 @@ export interface GlobalSearchHostProps {
 export function GlobalSearchHost({ onOpenChat }: GlobalSearchHostProps) {
   // WARDEN-1714: markdown issue-key entries come from the ['app-config'] cache, not App.
   const issueEntries = useMarkdownIssueEntries();
+  // WARDEN-2226: the transcript viewer exists only for the past-conversations leg
+  // (Claude session resume experimental feature).
+  const claudeResume = useFeature('claudeResume');
   const open = useGlobalSearchOpen();
   const setOpen = useSetGlobalSearchOpen();
   // The past-conversation whose read-only transcript is open from a global-search
@@ -58,12 +61,14 @@ export function GlobalSearchHost({ onOpenChat }: GlobalSearchHostProps) {
           setOpen(false);
         }}
       />
-      <SessionTranscriptViewer
-        open={!!viewingSession}
-        onOpenChange={(o) => { if (!o) setViewingSession(null); }}
-        session={viewingSession}
-        issueEntries={issueEntries}
-      />
+      {claudeResume && (
+        <SessionTranscriptViewer
+          open={!!viewingSession}
+          onOpenChange={(o) => { if (!o) setViewingSession(null); }}
+          session={viewingSession}
+          issueEntries={issueEntries}
+        />
+      )}
     </>
   );
 }

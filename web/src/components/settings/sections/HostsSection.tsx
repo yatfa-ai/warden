@@ -44,6 +44,7 @@ import { resolvePollIntervalMs } from '@/lib/pollInterval';
 import { validateNewHost } from '@/lib/hostInput';
 import { THIS_MACHINE } from '@/lib/chatDisplay';
 import { useHostLabels, useSetHostLabels } from '@/lib/uiStore';
+import { useFeatures } from '@/lib/appConfigHooks';
 import { SettingsSection } from '../SettingsSection';
 import { ConfigResetToDefaultButton } from '../rows/ResetToDefaultButton';
 import { clampToBounds, isOutOfBounds } from '../numericBounds';
@@ -66,6 +67,8 @@ export function HostsSection({
   availableHosts,
   hidden,
 }: HostsSectionProps) {
+  // WARDEN-2226: the host-removal copy names only features that are switched on.
+  const features = useFeatures();
   // Per-host display labels (WARDEN-490): a pure client localStorage pref read
   // and written through the shared uiStore (roadmap WARDEN-1204 slice 6) —
   // this section is its only writer, so the subscription replaces the old
@@ -426,7 +429,7 @@ export function HostsSection({
       open={pendingRemoval !== null}
       onOpenChange={(o) => { if (!o) setPendingRemoval(null); }}
       title={`Remove host "${pendingRemoval ?? ''}"?`}
-      description={`Chats and agents on ${pendingRemoval ?? 'this host'} stop being discovered once you press Save — it disappears from the dashboard, host status, fleet health and the Observer. You can re-add it from the "Add Host" field above.`}
+      description={`Chats and agents on ${pendingRemoval ?? 'this host'} stop being discovered once you press Save — it disappears from the dashboard and host status${features.fleetHealth && features.observer ? ', fleet health and the Observer' : features.fleetHealth ? ' and fleet health' : features.observer ? ' and the Observer' : ''}. You can re-add it from the "Add Host" field above.`}
       confirmLabel="Remove host"
       destructive
       onConfirm={() => {

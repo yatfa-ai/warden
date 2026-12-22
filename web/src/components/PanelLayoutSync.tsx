@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useRecordOnExpand } from '@/lib/useRecordOnExpand';
+import { useFeatures } from '@/lib/appConfigHooks';
 import { useSidebarCollapsed, useObserverCollapsed, useHealthCollapsed, useReclampPanelWidths } from '@/lib/uiStore';
 
 // WARDEN-1645 (client-state slice 42): the panel-collapse side effects, extracted
@@ -14,25 +15,30 @@ export function PanelLayoutSync() {
   const observerCollapsed = useObserverCollapsed();
   const healthCollapsed = useHealthCollapsed();
   const reclampPanelWidths = useReclampPanelWidths();
+  // WARDEN-2226: a panel whose experimental feature is off is not on screen, so it
+  // must not reserve width — or be counted as an expand — whatever its persisted
+  // collapse flag says (an upgraded profile may have it open).
+  const { observer: observerOn, fleetHealth: healthOn } = useFeatures();
+  const hidden = { observer: !observerOn, health: !healthOn };
 
   // WARDEN-1494: count panel expands on the state edge so every path (button,
   // Alt+S/Alt+O, openActivityTab) records exactly once. (The health button ticks
   // 'panel-expand-health' itself, in PanelToggleButtons — deliberately not here.)
   useRecordOnExpand(sidebarCollapsed, 'panel-expand-sidebar');
-  useRecordOnExpand(observerCollapsed, 'panel-expand-observer');
+  useRecordOnExpand(observerCollapsed || !observerOn, 'panel-expand-observer');
 
   // The single re-clamp entry point for every change in AVAILABLE/VISIBLE LAYOUT
   // SPACE (WARDEN-183). The clamp itself is a store action (reclampPanelWidths)
   // that reads the widths and collapse flags from the store; the three flags are
   // deliberate effect triggers (deps) so it re-fires on each toggle.
-  const applyLayoutClamp = () => reclampPanelWidths(window.innerWidth);
+  const applyLayoutClamp = () => reclampPanelWidths(window.innerWidth, hidden);
 
   // (1) Window resize: a smaller viewport shrinks the space the two panels share.
   useEffect(() => {
     window.addEventListener('resize', applyLayoutClamp);
     return () => window.removeEventListener('resize', applyLayoutClamp);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reclampPanelWidths]);
+  }, [reclampPanelWidths, observerOn, healthOn]);
 
   // (2) Space-shape changes: the health toggle AND the sidebar/observer collapse
   // toggles all change how much shared width the VISIBLE panels may occupy.
@@ -48,8 +54,9 @@ export function PanelLayoutSync() {
   // REQUIRED for the middle-pane invariant: removing it re-introduces the
   // WARDEN-183 crush (see layout.test.mjs, "expand re-clamp").
   useEffect(() => {
-    reclampPanelWidths(window.innerWidth);
-  }, [reclampPanelWidths, healthCollapsed, sidebarCollapsed, observerCollapsed]);
+    reclampPanelWidths(window.innerWidth, hidden);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reclampPanelWidths, healthCollapsed, sidebarCollapsed, observerCollapsed, observerOn, healthOn]);
 
   return null;
 }

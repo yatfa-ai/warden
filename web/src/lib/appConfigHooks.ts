@@ -9,7 +9,8 @@
 
 import { useCallback, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { appConfigQueryKey, fetchAppConfig, type AppConfig, selectCompanionTransportEnabled, selectIssueLinksEnabled, selectIssueLinkTrackersRaw, selectNotificationPrefs, NOTIFICATION_PREF_DEFAULTS, type NotificationPrefs, selectObserverAutoStart, selectObserverSessionTimeout, selectShowHostTags } from '@/lib/appConfigQuery';
+import { appConfigQueryKey, fetchAppConfig, type AppConfig, selectCompanionTransportEnabled, selectIssueLinksEnabled, selectIssueLinkTrackersRaw, selectNotificationPrefs, NOTIFICATION_PREF_DEFAULTS, type NotificationPrefs, selectObserverAutoStart, selectObserverSessionTimeout, selectShowHostTags, selectExperimentalFeaturesRaw } from '@/lib/appConfigQuery';
+import { normalizeFeatureMap, ALL_FEATURES_OFF, type FeatureId, type FeatureMap } from '@/lib/experimentalFeatures';
 import { normalizeIssueLinkEntries, unambiguousPrefixEntries, type IssueLinkEntry } from '@/lib/issue-links';
 import { fetchBounded } from '@/lib/api';
 import { resolvePollIntervalMs, WEB_POLL_DEFAULT_MS } from '@/lib/pollInterval';
@@ -151,6 +152,36 @@ export function useNotificationPrefsReader(): () => NotificationPrefs {
   const queryClient = useQueryClient();
   return useCallback(
     () => selectNotificationPrefs(queryClient.getQueryData<AppConfig>(appConfigQueryKey())),
+    [queryClient],
+  );
+}
+
+/**
+ * WARDEN-2226 — the whole experimental-feature map. ALL OFF until config loads and
+ * whenever the key is absent, so a hidden feature can never flash on first paint.
+ * `select` returns the raw object (TanStack structural sharing keeps its identity
+ * while the body is unchanged) and the memo keeps the normalized map stable.
+ */
+export function useFeatures(): FeatureMap {
+  const { data } = useAppConfigQuery({ select: selectExperimentalFeaturesRaw });
+  return useMemo(() => (data === undefined ? ALL_FEATURES_OFF : normalizeFeatureMap(data)), [data]);
+}
+
+/** WARDEN-2226 — is one experimental feature switched on? Off until config says otherwise. */
+export function useFeature(id: FeatureId): boolean {
+  const { data } = useAppConfigQuery({ select: (cfg) => selectExperimentalFeaturesRaw(cfg) });
+  return useMemo(() => (data === undefined ? false : normalizeFeatureMap(data)[id]), [data, id]);
+}
+
+/**
+ * WARDEN-2226 — call-time read for handlers, effects and non-React callers
+ * (keyboard shortcuts, menu bridges): a STABLE function that reads the shared cache
+ * when invoked, so it never re-renders its caller and always sees the latest switch.
+ */
+export function useFeatureReader(): (id: FeatureId) => boolean {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (id) => normalizeFeatureMap(queryClient.getQueryData<AppConfig>(appConfigQueryKey())?.experimentalFeatures)[id],
     [queryClient],
   );
 }

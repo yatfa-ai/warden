@@ -13,6 +13,8 @@ import {
 import { IconTooltip } from '@/components/ui/icon-tooltip';
 import { ArrowLeft, RefreshCw, SearchIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useFeatures } from '@/lib/appConfigHooks';
+import { sectionHiddenByFeatures, type FeatureId } from '@/lib/experimentalFeatures';
 
 import { useBackendConfig } from '@/components/settings/useBackendConfig';
 import { sectionPersistence } from '@/components/settings/sectionPersistence';
@@ -40,6 +42,7 @@ import { NewChatsSection } from '@/components/settings/sections/NewChatsSection'
 import { SnippetsSection } from '@/components/settings/sections/SnippetsSection';
 import { PatternsSection } from '@/components/settings/sections/PatternsSection';
 import { NotificationsSection } from '@/components/settings/sections/NotificationsSection';
+import { ExperimentalSection } from '@/components/settings/sections/ExperimentalSection';
 import { ResetSection } from '@/components/settings/sections/ResetSection';
 
 // The section Settings opens on (WARDEN-976). Deliberately decoupled from the
@@ -101,8 +104,19 @@ export function SettingsPage({
   // so there's no cross-section page-level scroll. Persisting across visits is
   // intentionally not done. Lands on LANDING_SECTION (Appearance) — usable with
   // no network, so Settings is interactive on the first frame (WARDEN-976).
-  const [activeSection, setActiveSection] = useState<SectionId>(LANDING_SECTION);
+  const [requestedSection, setActiveSection] = useState<SectionId>(LANDING_SECTION);
 
+  // WARDEN-2226: a section that exists only for an experimental feature is not part
+  // of Settings while that feature is off — absent from the rail, the narrow-screen
+  // picker and search, and not mounted. If the active section disappears under the
+  // user (its feature was switched off elsewhere), Settings falls back to the
+  // landing section rather than rendering a blank pane.
+  const features = useFeatures();
+  const sectionVisible = (id: string) => !sectionHiddenByFeatures(id, features);
+  // What the search may match: visible sections, and rows tied to a feature only
+  // while that feature is on.
+  const searchGate = { sectionVisible, featureOn: (f: FeatureId) => features[f] };
+  const activeSection: SectionId = sectionVisible(requestedSection) ? requestedSection : LANDING_SECTION;
   // WARDEN-906 — leaving with unsaved BACKEND edits used to drop them silently:
   // both exits (Back, Cancel) called `onClose` with no dirty check, so a typed
   // webhook URL / observer model / attention threshold vanished on a misclick.
@@ -140,12 +154,12 @@ export function SettingsPage({
   // Normalized here too so a punctuation-only query ('???') counts as empty for
   // the header description and reveals all sections, exactly like a blank box.
   const q = normalizeSearchText(search);
-  const matches = searchSections(search);
+  const matches = searchSections(search, searchGate);
   // The narrow-screen Select resolves its trigger label from the rendered item
   // matching `value`; if the active section is filtered out of the list the
   // trigger would go blank, so always include the active section here.
   const matchIds = new Set(matches.map((s) => s.id));
-  const selectItems = SETTINGS_SECTIONS.filter((s) => matchIds.has(s.id) || s.id === activeSection);
+  const selectItems = SETTINGS_SECTIONS.filter((s) => sectionVisible(s.id) && (matchIds.has(s.id) || s.id === activeSection));
 
   // WARDEN-1290 — point the user AT the matched row, not merely at the section
   // that holds it. Search told you `tray` is in Appearance and then stopped, so
@@ -180,12 +194,13 @@ export function SettingsPage({
       return;
     }
     const frame = requestAnimationFrame(() => {
-      const active = searchSectionsWithRows(search).find((m) => m.section.id === activeSection);
+      const active = searchSectionsWithRows(search, searchGate).find((m) => m.section.id === activeSection);
       const first = applyRowMatchHighlights(active?.matchedAnchors ?? []);
       first?.scrollIntoView({ block: 'center', behavior: 'auto' });
     });
     return () => cancelAnimationFrame(frame);
-  }, [search, q, activeSection, configLoaded]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, q, activeSection, configLoaded, features]);
 
   // The active section's persistence model, shown in the footer so Save/Cancel
   // stop lying on the instant client-pref sections (Appearance/NewChats/
@@ -297,7 +312,8 @@ export function SettingsPage({
                   hosts, so NewChats does not wait on it either. */}
               <AppearanceSection hidden={activeSection !== 'appearance'} />
               <NewChatsSection availableHosts={availableHosts} hidden={activeSection !== 'newchats'} />
-              <SnippetsSection hidden={activeSection !== 'snippets'} />
+              {features.snippets && <SnippetsSection hidden={activeSection !== 'snippets'} />}
+              <ExperimentalSection hidden={activeSection !== 'experimental'} />
 
               {/* Backend-config sections. Mounted only once a GET /api/config
                   has succeeded — before that their values are unknown, and
@@ -312,7 +328,7 @@ export function SettingsPage({
                     availableHosts={availableHosts}
                     hidden={activeSection !== 'hosts'}
                   />
-                  <ObserverSection
+                  {features.observer && <ObserverSection
                     config={config}
                     setConfig={setConfig}
                     observerAuthTokenSet={observerAuthTokenSet}
@@ -323,10 +339,10 @@ export function SettingsPage({
                     removeObserverAuthToken={removeObserverAuthToken}
                     undoRemoveObserverAuthToken={undoRemoveObserverAuthToken}
                     hidden={activeSection !== 'observer'}
-                  />
+                  />}
                   <SafetySection config={config} setConfig={setConfig} hidden={activeSection !== 'safety'} />
-                  <AttentionThresholdsSection config={config} setConfig={setConfig} hidden={activeSection !== 'attention'} />
-                  <TokenBudgetSection config={config} setConfig={setConfig} hidden={activeSection !== 'tokenbudget'} />
+                  {features.attention && <AttentionThresholdsSection config={config} setConfig={setConfig} hidden={activeSection !== 'attention'} />}
+                  {features.tokenBudget && <TokenBudgetSection config={config} setConfig={setConfig} hidden={activeSection !== 'tokenbudget'} />}
                   <PerformanceSection config={config} setConfig={setConfig} hidden={activeSection !== 'performance'} />
                   <TelemetrySection
                     config={config}
@@ -346,7 +362,7 @@ export function SettingsPage({
                     hidden={activeSection !== 'telemetry'}
                   />
                   <DisplaySection config={config} setConfig={setConfig} hidden={activeSection !== 'display'} />
-                  <PatternsSection config={config} setConfig={setConfig} hidden={activeSection !== 'patterns'} />
+                  {features.patterns && <PatternsSection config={config} setConfig={setConfig} hidden={activeSection !== 'patterns'} />}
                   <NotificationsSection
                     config={config}
                     setConfig={setConfig}

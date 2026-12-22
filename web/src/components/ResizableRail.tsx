@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { clampSidebarWidth, clampObserverWidth } from '@/lib/layout';
 import { DEFAULT_UI } from '@/lib/storage';
+import { useFeatures } from '@/lib/appConfigHooks';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -41,6 +42,11 @@ export interface ResizableRailProps {
 
 export function ResizableRail({ side, className, handleTitle, children }: ResizableRailProps) {
   const isSidebar = side === 'sidebar';
+  // WARDEN-2226: a panel whose experimental feature is off is not on screen, so a
+  // drag clamp must not reserve its width (or the Health panel's) for it.
+  const { observer: observerOn, fleetHealth: healthOn } = useFeatures();
+  const observerHidden = !observerOn;
+  const healthHidden = !healthOn;
   const sidebarWidth = useSidebarWidth();
   const observerWidth = useObserverWidth();
   const sidebarCollapsed = useSidebarCollapsed();
@@ -74,9 +80,9 @@ export function ResizableRail({ side, className, handleTitle, children }: Resiza
   const handleResetWidth = () => {
     const s = uiStore.getState();
     const otherWidth = isSidebar
-      ? (s.observerCollapsed ? 0 : s.observerWidth)
+      ? (s.observerCollapsed || observerHidden ? 0 : s.observerWidth)
       : (s.sidebarCollapsed ? 0 : s.sidebarWidth);
-    const ctx = { windowWidth: window.innerWidth, healthCollapsed: s.healthCollapsed };
+    const ctx = { windowWidth: window.innerWidth, healthCollapsed: s.healthCollapsed || healthHidden };
     if (isSidebar) {
       const target = DEFAULT_UI.sidebarWidth ?? s.sidebarWidth;
       setSidebarWidth(clampSidebarWidth(target, otherWidth, ctx));
@@ -92,9 +98,9 @@ export function ResizableRail({ side, className, handleTitle, children }: Resiza
     dragStartX.current = e.clientX;
     dragStartWidth.current = isSidebar ? s.sidebarWidth : s.observerWidth;
     dragOtherWidth.current = isSidebar
-      ? (s.observerCollapsed ? 0 : s.observerWidth)
+      ? (s.observerCollapsed || observerHidden ? 0 : s.observerWidth)
       : (s.sidebarCollapsed ? 0 : s.sidebarWidth);
-    dragHealthCollapsed.current = s.healthCollapsed;
+    dragHealthCollapsed.current = s.healthCollapsed || healthHidden;
     setIsResizing(true);
     e.preventDefault();
   };

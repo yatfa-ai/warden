@@ -32,7 +32,7 @@ import { CreateCollectionDialog } from './CreateCollectionDialog';
 import { DiffViewer } from './DiffViewer';
 import { ConflictView } from './ConflictView';
 import { FileViewer } from './FileViewer';
-import { useNotificationPrefsReader } from '@/lib/appConfigHooks';
+import { useNotificationPrefsReader, useFeatures } from '@/lib/appConfigHooks';
 import { THIS_MACHINE, hostLabelFor } from '@/lib/chatDisplay';
 import { useHostLabels, useSourceControlCollapsed, useSetSourceControlCollapsed, useRecentlySavedIds, useFocused, useRecentlyClosed, useSidebarHost, useSetSidebarHost, useSidebarCollectionId, useSetSidebarCollectionId, useSidebarQuery, useSetSidebarQuery } from '@/lib/uiStore';
 import { useHostStatuses } from '@/lib/useHostStatuses';
@@ -158,7 +158,15 @@ export function ChatSidebar({
   // snapshot to sync. It takes precedence over the host/root kinds; a
   // collection is entered only from root, so the two never legitimately
   // coexist.
-  const sidebarCollectionId = useSidebarCollectionId();
+  // WARDEN-2226: collections, notes and the git client are experimental features,
+  // OFF until switched on in Settings → Experimental. While off, no trace is
+  // rendered and no request is made. The stored data (collections, notes, the
+  // persisted open-collection id) is never touched, so switching a feature back
+  // on returns it as it was. Every saved session stays reachable regardless: a
+  // collection is a filtered VIEW over the same sessions the host views list.
+  const { collections: collectionsOn, notes: notesOn, gitClient: gitClientOn } = useFeatures();
+  const storedCollectionId = useSidebarCollectionId();
+  const sidebarCollectionId = collectionsOn ? storedCollectionId : null;
   const setSidebarCollectionId = useSetSidebarCollectionId();
   const [collections, setCollections] = useState<Collection[]>([]);
   // Whether `collections` can be trusted to answer "does this ID still
@@ -195,6 +203,7 @@ export function ChatSidebar({
   // Per-agent notes (WARDEN-305): keyed by chat id; load on mount, write per-key.
   const [agentNotes, setAgentNotes] = useState<Record<string, string>>({});
   useEffect(() => {
+    if (!notesOn) return;
     const fetchNotes = async () => {
       try {
         const r = await fetch('/api/agent-notes');
@@ -205,7 +214,7 @@ export function ChatSidebar({
       }
     };
     void fetchNotes();
-  }, []);
+  }, [notesOn]);
   const setNote = useCallback(async (chatId: string, text: string) => {
     try {
       const r = await fetch('/api/agent-notes', {
@@ -237,7 +246,7 @@ export function ChatSidebar({
   const [conflictTarget, setConflictTarget] = useState<{ chatId: string; path: string } | null>(null);
   const [fileTarget, setFileTarget] = useState<{ chatId: string; path: string; line?: number } | null>(null);
 
-  const gitStatusQuery = useGitStatus(focused);
+  const gitStatusQuery = useGitStatus(gitClientOn ? focused : null);
   const invalidateGitStatus = useInvalidateGitStatus();
   useEffect(() => {
     if (gitStatusQuery.error) console.error('[git-status] Failed:', gitStatusQuery.error);
@@ -249,8 +258,8 @@ export function ChatSidebar({
 
   // Git status stays live while a pane stays focused: invalidate on catalog refresh.
   useEffect(() => {
-    if (focused) invalidateGitStatus(focused);
-  }, [focused, chats, invalidateGitStatus]);
+    if (gitClientOn && focused) invalidateGitStatus(focused);
+  }, [gitClientOn, focused, chats, invalidateGitStatus]);
 
   // ---- collections ----
   const fetchCollections = useCallback(async (): Promise<Collection[]> => {
@@ -339,9 +348,9 @@ export function ChatSidebar({
   }, [sidebarCollectionId, setSidebarCollectionId, fetchCollections]);
 
   useEffect(() => {
-    void fetchCollections();
+    if (collectionsOn) void fetchCollections();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [collectionsOn]);
 
   // ---- navigation ----
   const enterHost = (host: string) => {
@@ -387,11 +396,11 @@ export function ChatSidebar({
     chat: c,
     focused: (c.key || c.id) === focused,
     justSaved: recentlySavedIds.has(c.key || c.id),
-    note: agentNotes[c.id],
+    note: notesOn ? agentNotes[c.id] : undefined,
     onOpen: () => onOpenChat(c.key || c.id),
     onDelete: () => onKill(c.key || c.id),
     onRename: (name: string) => onRename(c.key || c.id, c.kind || 'tmux', name, c.host),
-    onSetNote: (text: string) => { void setNote(c.id, text); },
+    onSetNote: notesOn ? (text: string) => { void setNote(c.id, text); } : undefined,
     // Only warden-owned chats respawn (kind 'tmux'); an EMPTY cmd is still a
     // real command — the host's own login shell (WARDEN-223).
     onRespawn: c.kind === 'tmux' && c.cmd != null ? () => onRespawn(c.key || c.id) : undefined,
@@ -632,14 +641,20 @@ export function ChatSidebar({
             onEnterHost={enterHost}
             onDiscoverHost={(h) => { void onDiscoverHost(h); }}
           />
-          <div className="mx-2 mt-2.5 border-t border-border/50" />
-          {/* collections demote to a muted secondary section beneath hosts */}
-          <CollectionsSection
-            chats={chats}
-            onEnterCollection={enterCollection}
-            onCreateCollection={handleCreateCollection}
-            onCollectionChange={(c) => { void handleCollectionChange(c); }}
-          />
+          {collectionsOn && (
+            <>
+              <div className="mx-2 mt-2.5 border-t border-border/50" />
+              {/* collections demote to a muted secondary section beneath hosts */}
+              <CollectionsSection
+                chats={chats}
+                onEnterCollection={enterCollection}
+                onCreateCollection={handleCreateCollection}
+                onCollectionChange={(c) => { void handleCollectionChange(c); }}
+              />
+            </>
+          )}
+          {gitClientOn && (
+            <>
           <div className="mx-2 mt-2.5 border-t border-border/50" />
           {/* JOB D — git status: an add-on at the bottom, collapsed by default */}
           <div className="mx-1.5 mt-1.5">
@@ -670,6 +685,8 @@ export function ChatSidebar({
               }}
             />
           </div>
+            </>
+          )}
           <div className="h-2.5" />
         </div>
       </ScrollArea>
@@ -745,33 +762,40 @@ export function ChatSidebar({
 
       {collectionPending ? null : view.kind === 'root' ? renderRootView() : view.kind === 'host' ? renderHostView(view.host) : renderCollectionView(view.collection)}
 
-      <CreateCollectionDialog
-        open={createDialogOpen}
-        onOpenChange={setCreateDialogOpen}
-        onCreated={(c) => { void handleCollectionCreated(c); }}
-        existingCollections={collections}
-      />
-      <DiffViewer
-        chatId={diffTarget?.chatId ?? ''}
-        filePath={diffTarget?.path ?? ''}
-        staged={diffTarget?.staged}
-        open={!!diffTarget}
-        onOpenChange={(o) => { if (!o) setDiffTarget(null); }}
-      />
-      <ConflictView
-        chatId={conflictTarget?.chatId ?? ''}
-        filePath={conflictTarget?.path ?? ''}
-        open={!!conflictTarget}
-        onOpenChange={(o) => { if (!o) setConflictTarget(null); }}
-      />
-      <FileViewer
-        chatId={fileTarget?.chatId ?? ''}
-        filePath={fileTarget?.path ?? ''}
-        line={fileTarget?.line}
-        open={!!fileTarget}
-        onNavigate={(p) => setFileTarget((prev) => (prev ? { ...prev, path: p, line: undefined } : prev))}
-        onOpenChange={(o) => { if (!o) setFileTarget(null); }}
-      />
+      {collectionsOn && (
+        <CreateCollectionDialog
+          open={createDialogOpen}
+          onOpenChange={setCreateDialogOpen}
+          onCreated={(c) => { void handleCollectionCreated(c); }}
+          existingCollections={collections}
+        />
+      )}
+      {/* The three viewers below are opened only from the Source Control panel. */}
+      {gitClientOn && (
+        <>
+          <DiffViewer
+            chatId={diffTarget?.chatId ?? ''}
+            filePath={diffTarget?.path ?? ''}
+            staged={diffTarget?.staged}
+            open={!!diffTarget}
+            onOpenChange={(o) => { if (!o) setDiffTarget(null); }}
+          />
+          <ConflictView
+            chatId={conflictTarget?.chatId ?? ''}
+            filePath={conflictTarget?.path ?? ''}
+            open={!!conflictTarget}
+            onOpenChange={(o) => { if (!o) setConflictTarget(null); }}
+          />
+          <FileViewer
+            chatId={fileTarget?.chatId ?? ''}
+            filePath={fileTarget?.path ?? ''}
+            line={fileTarget?.line}
+            open={!!fileTarget}
+            onNavigate={(p) => setFileTarget((prev) => (prev ? { ...prev, path: p, line: undefined } : prev))}
+            onOpenChange={(o) => { if (!o) setFileTarget(null); }}
+          />
+        </>
+      )}
     </div>
   );
 }

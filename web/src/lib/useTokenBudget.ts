@@ -51,6 +51,13 @@ const FETCH_OPTS = pollerFetchOptions(BUDGET_POLL_MS);
 export interface UseTokenBudgetArgs {
   /** Deep-link: open the All Sessions usage view (the offending session floats top). */
   onOpenSessions?: () => void;
+  /**
+   * WARDEN-2226: the Token budgets experimental-feature switch. Defaults TRUE so a
+   * caller that does not pass it is unchanged; App passes the live switch. Off →
+   * the poll never starts (no /api/budget traffic, no alarm) and any state left
+   * from an earlier enabled stretch is not served.
+   */
+  enabled?: boolean;
 }
 
 export interface UseTokenBudgetResult {
@@ -60,7 +67,7 @@ export interface UseTokenBudgetResult {
 }
 
 export function useTokenBudget(
-  { onOpenSessions }: UseTokenBudgetArgs = {},
+  { onOpenSessions, enabled: featureEnabled = true }: UseTokenBudgetArgs = {},
 ): UseTokenBudgetResult {
   // WARDEN-1408 (roadmap WARDEN-1204 slice 11): the master desktop-alert opt-in
   // is subscribed from the shared uiStore instead of arriving as an arg — the
@@ -167,6 +174,7 @@ export function useTokenBudget(
   // human opted into desktop alerts (then the away-alarm needs a live trigger,
   // mirroring useAttentionRollup).
   useEffect(() => {
+    if (!featureEnabled) return;
     void fetchBudget();
     const tick = () => {
       if (attentionDesktopAlerts || document.visibilityState === 'visible') void fetchBudget();
@@ -192,7 +200,8 @@ export function useTokenBudget(
       document.removeEventListener('visibilitychange', onVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attentionDesktopAlerts]);
+  }, [attentionDesktopAlerts, featureEnabled]);
 
+  if (!featureEnabled) return { budget: EMPTY_BUDGET, loading: false };
   return { budget, loading };
 }

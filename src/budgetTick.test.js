@@ -23,6 +23,7 @@ function makeCfg(overrides = {}) {
   return {
     hosts: ['remote-a'],
     tokenBudgetEnabled: true,
+    experimentalFeatures: { tokenBudget: true },
     tokenBudgetThresholdTokens: 1000,
     tokenBudgetPerSessionThresholdTokens: 0,
     tokenBudgetWindowHours: 24,

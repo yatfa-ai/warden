@@ -28,6 +28,14 @@ import { sanitizeWatchPatterns } from './agentState.js';
 // `issueLinkTrackers` descriptor's PUT guard below delegates to it, the same
 // one-sanitizer-one-descriptor shape as watchPatterns above.
 import { sanitizeIssueLinkTrackers } from './issueLinks.js';
+// WARDEN-2226 — the experimental-feature switchboard: the registry of hideable
+// features, the PUT sanitizer for the `experimentalFeatures` descriptor below,
+// and its all-off default.
+import {
+  defaultExperimentalFeatures,
+  normalizeExperimentalFeatures,
+  sanitizeExperimentalFeatures,
+} from './experimental.js';
 
 // WARDEN-1390 — the per-host companion-transport exclusion list (a pure PUT
 // sanitizer + serializer, kept HERE beside the registry that drives it, and
@@ -105,6 +113,9 @@ const TELEMETRY_CONSENT_ORDER = 38;
 //                               iff `nullable: true` (the tokenBudget asymmetry).
 //   'watchPatterns'           — sanitizeWatchPatterns (null → no mutation).
 //   'issueLinkTrackers'       — sanitizeIssueLinkTrackers (null → no mutation).
+//   'experimentalFeatures'    — sanitizeExperimentalFeatures: a MERGE of known
+//                               boolean switches over the stored map (non-object
+//                               → refused, no mutation). WARDEN-2226.
 //   'secret'                  — non-empty string only (no-clobber).
 //   'llm'                     — nested object; sub-fields described by `fields`.
 //
@@ -705,6 +716,21 @@ export const CONFIG_FIELDS = [
     // Consumed only where issueLinksEnabled is true and ONLY for the pane's
     // own chat.project (strict, case-sensitive equality).
   },
+  {
+    key: 'experimentalFeatures',
+    default: defaultExperimentalFeatures(),
+    exposure: 'public',
+    type: 'experimentalFeatures',
+    resolve: 'featureMap',
+    order: 45,
+    // WARDEN-2226 — the experimental-feature switchboard. A COMPLETE
+    // `{ featureId: boolean }` map, every feature OFF by default: Warden opens
+    // as a terminal and nothing else until a person turns a feature on in
+    // Settings → Experimental. A config.json written before this field existed
+    // has no such key, so every existing install upgrades to all-off too.
+    // Consumed by the web client (what is shown) and by the server's own
+    // background sweeps (what runs) via isFeatureOn in src/experimental.js.
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -726,8 +752,9 @@ const VALID_TYPES = new Set([
   'nullablePositiveNumber', 'flooredNumber', 'watchPatterns', 'secret', 'llm',
   'issueLinkTrackers',
   'companionExcludedHosts',
+  'experimentalFeatures',
 ]);
-const VALID_RESOLVES = new Set(['identity', 'neqFalse', 'eqTrue', 'orEmpty', 'arrayOrEmpty']);
+const VALID_RESOLVES = new Set(['identity', 'neqFalse', 'eqTrue', 'orEmpty', 'arrayOrEmpty', 'featureMap']);
 const VALID_EXPOSURES = new Set(['public', 'secret', 'derived', 'internal']);
 
 // Types whose applyField case honors `clamp` (WARDEN-1331: this is the check
@@ -919,6 +946,7 @@ function resolveGet(d, v) {
     case 'eqTrue': return v === true;
     case 'orEmpty': return v ?? '';
     case 'arrayOrEmpty': return Array.isArray(v) ? v : [];
+    case 'featureMap': return normalizeExperimentalFeatures(v);
     default: return v; // 'identity'
   }
 }
@@ -1090,6 +1118,14 @@ function applyField(d, target, value, refused, refuseKey) {
       // old fleet-global remedy copy. A refusal rides the `refused` map the
       // PUT response reports, so the warning is visible.
       const cleaned = sanitizeCompanionExcludedHosts(value);
+      if (cleaned) target[key] = cleaned;
+      else note();
+      return;
+    }
+    case 'experimentalFeatures': {
+      // WARDEN-2226 — merge the known boolean switches over the stored map; a
+      // non-object body value is refused (visible in `refused`), never coerced.
+      const cleaned = sanitizeExperimentalFeatures(value, target[key]);
       if (cleaned) target[key] = cleaned;
       else note();
       return;

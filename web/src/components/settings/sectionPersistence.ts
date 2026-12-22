@@ -59,6 +59,10 @@ const SECTION_DEPENDENCY_OVERRIDES: Readonly<Record<string, SectionDataDependenc
   appearance: 'client',
   newchats: 'client-host-picker',
   snippets: 'client',
+  // WARDEN-2226: the Experimental switches apply instantly through the shared
+  // app-config query, never wait on the Settings draft's config GET, and have no
+  // Save — the same persistence contract as the client-pref sections.
+  experimental: 'client',
   hosts: 'config-hosts',
 };
 
