@@ -58,6 +58,9 @@ export type StreamMsg =
   | { type: 'snapshot'; id: string; pane: string }
   | { type: 'pty'; id: string; data: string }
   | { type: 'attached'; id: string }
+  // WARDEN-2224: how the pane's Terminal must read the transport's bare-LF row
+  // separators. Always sent BEFORE the first `pty` frame of an attach.
+  | { type: 'stream_mode'; id: string; convertEol: boolean }
   | { type: 'ended'; id: string; code?: number }
   | { type: 'attach_error'; id: string; error: string }
   // WARDEN-231: the bounded pre-attach probe classified this pane's session.

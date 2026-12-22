@@ -40,6 +40,7 @@ import { resize, attachStream, probeSession } from './tmux.js';
 import { classifyProbe } from './sessionRecovery.js';
 import { subscribePanes, unsubscribePanes, isCompanionTransportEnabled, isCompanionExcludedHost } from './companion.js';
 import { loopMonitor } from './loop-monitor.js';
+import { isNativeLocal } from './winsession.js';
 
 // WARDEN-1385 — the per-pane output coalescing window (ms). An 8ms batch floor
 // collapses the per-chunk WS framing three streaming agents otherwise produce
@@ -47,6 +48,26 @@ import { loopMonitor } from './loop-monitor.js';
 // an order-of-magnitude-below-perception delay to every frame. See the attach
 // handler's onData for the full mechanism note.
 const PANE_OUT_FLUSH_MS = 8;
+
+// WARDEN-2224 — whether the pane's client Terminal must interpret a bare `\n`
+// as NL (carriage-return + line feed, xterm's `convertEol: true`) rather than
+// as a pure index (column-preserving line feed, the DEC default the frontend
+// runs). The pane's transport decides: every arm of attachStream() except one
+// streams a REAL tmux client (`tmux attach` under node-pty, over the companion
+// channel, or over SSH), and the tmux client paints its screen updates with
+// bare-LF row separators that only render correctly under NL semantics — its
+// own reference interpreter (tmux's pane parser) applies exactly that when the
+// pane's tty has ONLCR (MODE_CRLF). The one exception is the native local
+// Windows transport (WARDEN-922): ConPTY re-serializes its screen with explicit
+// cursor addressing, so its stream is correct under the DEC default and the
+// frontend must keep it. `deps.isNativeLocal` is the module's standard test
+// seam; production callers omit it. `localSentinel` is the connection's LOCAL
+// value (wireStreamConnection's own parameter, mirrored here so the helper
+// stays unit-testable without the connection machinery).
+export function attachedConvertEol(chat, localSentinel, deps = {}) {
+  const nativeLocal = (deps.isNativeLocal ?? isNativeLocal)();
+  return !(chat.host === localSentinel && nativeLocal);
+}
 
 // Wire ONE /api/stream websocket connection: register the frame handlers and the
 // per-connection state machine, and tear every per-connection resource down on
@@ -294,6 +315,16 @@ export function wireStreamConnection({ ws, cfg, resolve, chatCatalog, paneInputT
       // first PTY's data is dropped and its onExit can't touch the live entry.
       const entry = { pty, chat };
       attaches.set(m.id, entry);
+      // WARDEN-2224: tell the pane how to read this transport's bare-LF row
+      // separators (see attachedConvertEol above) BEFORE any pty frame can exist.
+      // It cannot ride `attached`: that frame is sent after `await resize(...)`
+      // (an ssh round-trip on remote hosts) while the tmux client's first full
+      // repaint — the base every later incremental update paints over — streams
+      // as soon as the PTY spawns, so the repaint would be written under the old
+      // semantics and the pane would stay corrupted until a full redraw. The
+      // frame is sent synchronously here, before the onData handler below is
+      // registered (and the WS preserves order), so it always precedes frame 1.
+      send({ type: 'stream_mode', id: m.id, convertEol: attachedConvertEol(chat, LOCAL, deps) });
       // WARDEN-1385 — PER-PANE OUTPUT COALESCING (the convicted mechanism's
       // root fix). node-pty delivers tmux output in small chunks, and the
       // naive path forwarded ONE WS message PER CHUNK. Measured on the

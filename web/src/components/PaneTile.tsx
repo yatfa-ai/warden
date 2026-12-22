@@ -966,6 +966,18 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
         term.write(m.data, f ? f.painted : undefined);
         setPhase('connected');
       }
+      else if (m.type === 'stream_mode') {
+        // WARDEN-2224: how this pane's transport separates rows. Every transport
+        // but native local Windows is a real tmux client, which paints rows with
+        // bare-LF separators that only render correctly as NL (carriage return +
+        // line feed); the DEC default (a pure column-preserving index) lands
+        // every post-wrap row at the previous row's end column and corrupts the
+        // pane mid-stream. The server sends this BEFORE the first pty frame (the
+        // tmux client's initial repaint is the base everything else paints over,
+        // so it must already be read under the right semantics), which is why it
+        // is its own frame and not a field of `attached`.
+        term.options.convertEol = m.convertEol;
+      }
       else if (m.type === 'attached') { setPhase('connected'); }
       else if (m.type === 'session_dead') { setPhase('session_dead'); }
       else if (m.type === 'host_unreachable') { setPhase('host_unreachable'); }
