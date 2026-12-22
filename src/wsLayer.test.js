@@ -391,6 +391,13 @@ describe('setupWsLayer handler contracts (real http server + real WebSocket + lo
 
   it('stream: a monitor snapshot carries the monitored id, pane text, host and chat name', async () => {
     const chat = await newSession('echo SNAPMARK-1; exec cat');
+    // newSession returns once tmux has CREATED the session, not once the shell has echoed the
+    // marker — and the monitor's first tick is immediate. Under CI load that tick can capture a
+    // still-blank pane (WARDEN-2228), so wait for the marker to be on the pane first.
+    await pollUntil(async () => {
+      const r = await runLocalTmux(['capture-pane', '-p', '-t', chat.session]);
+      return r.ok && r.stdout.includes('SNAPMARK-1');
+    }, { what: 'SNAPMARK-1 echoed onto the pane' });
     const c = connectStream(confirmSrv.port);
     await c.opened;
     try {
