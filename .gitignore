@@ -16,3 +16,4 @@ apikey.txt
 /.ui-tools/
 /.ui-session/
 /artifacts/
+core.*

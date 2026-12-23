@@ -108,6 +108,24 @@ export function resolveElectron() {
   return { exe, installed: fs.existsSync(exe), installer: path.join(dir, 'install.js') };
 }
 
+/**
+ * node-pty ships macOS/Windows prebuilds only; on Linux it compiles at install. A checkout installed
+ * with `--ignore-scripts` (or by a tool that skipped the build) has no pty.node, and Warden's server
+ * then dies at start. Build it here, once (needs make + g++ + python3 — the same as `npm install`).
+ */
+export function ensureNodePty({ log = () => {} } = {}) {
+  const dir = path.join(REPO, 'node_modules', 'node-pty');
+  if (!fs.existsSync(dir)) throw new Error('dependencies are not installed — run `npm ci` in the repository root first');
+  const built = ['build/Release', 'build/Debug', `prebuilds/${process.platform}-${process.arch}`]
+    .some((d) => fs.existsSync(path.join(dir, d, 'pty.node')));
+  if (built) return false;
+  log('building node-pty (native terminal module)…');
+  const gyp = path.join(REPO, 'node_modules', '.bin', 'node-gyp');
+  const r = fs.existsSync(gyp) ? run(gyp, ['rebuild'], { cwd: dir }) : run('npx', ['--yes', 'node-gyp', 'rebuild'], { cwd: dir });
+  if (!r.ok) throw new Error(`building node-pty failed (needs make, g++ and python3):\n${r.out.slice(-2500)}`);
+  return true;
+}
+
 export function ensureTools({ log = () => {} } = {}) {
   if (process.platform !== 'linux') throw new Error('the UI toolset drives Electron on Linux (virtual display); on other platforms use the app directly');
   const tmux = which('tmux');
@@ -118,6 +136,7 @@ export function ensureTools({ log = () => {} } = {}) {
     const r = run(process.execPath, [el.installer], { cwd: REPO });
     if (!r.ok || !fs.existsSync(el.exe)) throw new Error(`Electron install failed:\n${r.out}`);
   }
+  ensureNodePty({ log });
   let xvfb;
   try { xvfb = resolveXvfb(); } catch { log('downloading a no-root Xvfb…'); installXvfbFallback(); xvfb = resolveXvfb(); }
   let ssh;

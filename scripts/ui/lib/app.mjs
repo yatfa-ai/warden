@@ -121,6 +121,8 @@ export class App {
     let target = null;
     while (Date.now() - t0 < timeoutMs) {
       if (this.child.exitCode !== null) throw new Error(`Electron exited early (code ${this.child.exitCode}):\n${this.stderr.split('\n').filter((l) => !/dbus|bus\.cc/.test(l)).slice(-15).join('\n')}`);
+      const dead = /\[server\] exited with code|Server did not start in time/.exec(this.stderr);
+      if (dead) throw new Error(`Warden's server failed to start:\n${this.stderr.split('\n').filter((l) => !/dbus|bus\.cc|object_proxy/.test(l)).slice(-25).join('\n')}`);
       try {
         const list = await httpJson(`http://127.0.0.1:${this.cdpPort}/json/list`);
         target = list.find((t) => t.type === 'page' && t.url.startsWith(this.url));
