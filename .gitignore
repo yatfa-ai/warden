@@ -11,3 +11,8 @@ apikey.txt
 
 # The SpecGuard reporter local sink (no key configured).
 /log/
+
+# Agent UI toolset (scripts/ui): downloaded no-root tool fallbacks and scenario artifacts.
+/.ui-tools/
+/.ui-session/
+/artifacts/
