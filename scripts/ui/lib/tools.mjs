@@ -134,3 +134,22 @@ export function describeTools(t) {
     `tmux     : ${t.tmux}`,
   ].join('\n');
 }
+
+/** Rebuild web/dist when it is missing or older than any web/src (or index.html) file. */
+export function ensureBuilt({ log = () => {} } = {}) {
+  const dist = path.join(REPO, 'web', 'dist', 'index.html');
+  let newest = 0;
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p); else newest = Math.max(newest, fs.statSync(p).mtimeMs);
+    }
+  };
+  walk(path.join(REPO, 'web', 'src'));
+  newest = Math.max(newest, fs.statSync(path.join(REPO, 'web', 'index.html')).mtimeMs);
+  if (fs.existsSync(dist) && fs.statSync(dist).mtimeMs >= newest) return false;
+  log('building the web UI (npm run build)…');
+  const r = spawnSync('npm', ['--prefix', 'web', 'run', 'build'], { cwd: REPO, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`web build failed:\n${(r.stdout || '') + (r.stderr || '')}`.slice(-3000));
+  return true;
+}
