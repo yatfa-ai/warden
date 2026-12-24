@@ -95,6 +95,20 @@ export function windowActivityToMs(stdout) {
   return Number.isFinite(secs) && secs > 0 ? secs * 1000 : null;
 }
 
+// WARDEN-2234: the catalog liveness sites read `#{pane_current_path}<TAB>#{window_activity}`
+// in ONE display-message call. Split on the LAST tab BEFORE windowActivityToMs
+// (which is strict about a pure-digits payload). Tolerant by design: stdout with
+// no tab is the legacy activity-only shape (older mocks / companion output); a
+// blank path yields cwd null; unparseable activity yields ts null. A path that
+// itself contains a tab stays intact because only the last tab splits.
+export function parseDisplayProbe(stdout) {
+  const raw = String(stdout == null ? '' : stdout).replace(/\r?\n$/, '');
+  const i = raw.lastIndexOf('\t');
+  if (i < 0) return { cwd: null, ts: windowActivityToMs(raw) };
+  const cwd = raw.slice(0, i).trim();
+  return { cwd: cwd || null, ts: windowActivityToMs(raw.slice(i + 1)) };
+}
+
 // Shared discovery ordering: active chats first, then by key. Both discovery
 // paths sort with this exact comparator so their output order cannot diverge.
 export function sortChats(chats) {

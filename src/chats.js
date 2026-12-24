@@ -4,13 +4,18 @@
 // Both share one shape; tmux.js switches between docker-exec and bare tmux by
 // whether `container` is set, and uses `session` for the tmux target.
 import { run, runWithPool, runLocalTmux, shellQuote } from './ssh.js';
-import { loadCatalog, stampCatalogActivity, mutateCatalog } from './config.js';
-import { ROLES, parseContainerName, buildChat, sortChats, windowActivityToMs, agentTarget, paneTarget } from './chatMeta.js';
+import { loadCatalog, stampCatalogActivity, stampCatalogCwd, mutateCatalog } from './config.js';
+import { ROLES, parseContainerName, buildChat, sortChats, windowActivityToMs, parseDisplayProbe, agentTarget, paneTarget } from './chatMeta.js';
 // Re-export for any external consumer; the canonical home is now ./chatMeta.js.
 export { ROLES, parseContainerName, agentTarget };
 import { isCompanionTransportEnabled, isCompanionExcludedHost, discover as discoverViaCompanion, capturePanes as capturePanesViaCompanion, deliverRemoteScript, hasFreshPaneDelta, readPaneDeltas } from './companion.js';
 
 const NAME_RE = /^[A-Za-z0-9_.-]+$/;
+// WARDEN-2234: the catalog liveness probe's display-message format — the pane's
+// real cwd and the window's last-output epoch in ONE call. The separator is a
+// LITERAL tab: tmux does not expand `\t` in formats (see the DISCOVER_SCRIPT
+// note above). Parsed by parseDisplayProbe (tolerates the legacy no-tab shape).
+const PROBE_FORMAT = '#{pane_current_path}	#{window_activity}';
 const LOCAL = '(local)';
 
 // Sentinel that opens the per-container docker-stats block appended to
@@ -410,6 +415,7 @@ export async function discoverManual(host, entries, cfg, opts = {}, deps = {}) {
   const runFn = deps.run ?? run;
   const runWithPoolFn = deps.runWithPool ?? runWithPool;
   const stampFn = deps.stampCatalogActivity ?? stampCatalogActivity;
+  const stampCwdFn = deps.stampCatalogCwd ?? stampCatalogCwd;
   const sessions = entries.map((e) => e.session).filter((s) => NAME_RE.test(s));
   const activeMap = {};
   // WARDEN-1422 rework: the probe's ANSWER is carried, not just its parse.
@@ -467,8 +473,8 @@ export async function discoverManual(host, entries, cfg, opts = {}, deps = {}) {
         // `run` otherwise, byte-for-byte. The script string is identical on
         // both transports.
         const activityPromise = viaCompanion(host, deps)
-          ? (deps.deliverRemoteScript ?? deliverRemoteScript)(host, `tmux display-message -p -t ${entry.session} '#{window_activity}'`, { timeout: 1000, run: runFn }, cfg, deps)
-          : runFn(host, `tmux display-message -p -t ${entry.session} '#{window_activity}'`, { timeout: 1000 });
+          ? (deps.deliverRemoteScript ?? deliverRemoteScript)(host, `tmux display-message -p -t ${entry.session} '${PROBE_FORMAT}'`, { timeout: 1000, run: runFn }, cfg, deps)
+          : runFn(host, `tmux display-message -p -t ${entry.session} '${PROBE_FORMAT}'`, { timeout: 1000 });
         // The chain MUST be RETURNED from the .map callback: discoverManual's
         // `await Promise.all(...)` holds the fan open until every activity read
         // AND its stampCatalogActivity write completes, because both real
@@ -485,13 +491,19 @@ export async function discoverManual(host, entries, cfg, opts = {}, deps = {}) {
               // contract BEFORE stampCatalogActivity (ms-since-epoch; raw
               // seconds would read as ~1970 and its only-when-fresher guard
               // would then reject real updates forever).
-              const ts = windowActivityToMs(activityRes.stdout);
+              const { cwd, ts } = parseDisplayProbe(activityRes.stdout);
               if (ts != null) {
                 entry.lastActivity = ts;
                 // Persist while alive so the value survives the chat later going
                 // inactive AND a warden restart (WARDEN-245). Best-effort: a reject
                 // propagates to the .catch below (never blocks discovery).
                 await stampFn(host, entry.session, entry.lastActivity);
+              }
+              // WARDEN-2234: the pane's real cwd, same single call. A blank path
+              // stamps nothing; a failed probe never reaches here.
+              if (cwd) {
+                entry.cwd = cwd;
+                await stampCwdFn(host, entry.session, cwd);
               }
             }
           })
@@ -535,7 +547,7 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
       // on the probe's ok there (WARDEN-1422 rework).
       let actives;
       if (host === LOCAL) {
-        const { ok: probeOk, alive } = await localAliveSessions();
+        const { ok: probeOk, alive } = await (deps.localAliveSessions ?? localAliveSessions)();
         actives = entries.map((e) => ({ e, active: probeOk ? alive.has(e.session) : false }));
       } else {
         actives = (await discoverManualFn(host, entries, cfg, { activity: opts.activity })).map((e) => ({ e, active: e.active }));
@@ -565,16 +577,21 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
             // never holds the event loop. WARDEN-1340: #{window_activity} (epoch
             // seconds of the window's last OUTPUT) replaces the full-scrollback
             // capture whose head-of-buffer read the OLDEST pane line.
-            runLocalTmux(['display-message', '-p', '-t', obj.session, '#{window_activity}'])
+            (deps.runLocalTmux ?? runLocalTmux)(['display-message', '-p', '-t', obj.session, PROBE_FORMAT])
               .then(async activityRes => {
                 if (activityRes.ok) {
                   // ×1000 → ms BEFORE stampCatalogActivity (see discoverManual).
-                  const ts = windowActivityToMs(activityRes.stdout);
+                  const { cwd, ts } = parseDisplayProbe(activityRes.stdout);
                   if (ts != null) {
                     obj.lastActivity = ts;
                     // Persist while alive so lastActivity survives the chat going
                     // inactive and a warden restart (WARDEN-245). Best-effort.
-                    await stampCatalogActivity(host, obj.session, obj.lastActivity);
+                    await (deps.stampCatalogActivity ?? stampCatalogActivity)(host, obj.session, obj.lastActivity);
+                  }
+                  // WARDEN-2234: persist the pane's real cwd (blank stamps nothing).
+                  if (cwd) {
+                    obj.cwd = cwd;
+                    await (deps.stampCatalogCwd ?? stampCatalogCwd)(host, obj.session, cwd);
                   }
                 }
               })
@@ -693,16 +710,21 @@ export async function discoverHost(host, cfg, deps = {}) {
       // OUTPUT) replaces the full-scrollback capture whose head-of-buffer read
       // the OLDEST pane line (a frozen clock, or the ring buffer's eviction
       // edge once history-limit was reached).
-      runLocalTmux(['display-message', '-p', '-t', o.session, '#{window_activity}'])
+      (deps.runLocalTmux ?? runLocalTmux)(['display-message', '-p', '-t', o.session, PROBE_FORMAT])
         .then(async (r) => {
           if (r.ok) {
             // ×1000 → ms BEFORE stampCatalogActivity (see discoverManual).
-            const ts = windowActivityToMs(r.stdout);
+            const { cwd, ts } = parseDisplayProbe(r.stdout);
             if (ts != null) {
               o.lastActivity = ts;
               // Persist while alive so lastActivity survives the chat going
               // inactive and a warden restart (WARDEN-245). Best-effort.
-              await stampCatalogActivity(LOCAL, o.session, o.lastActivity);
+              await (deps.stampCatalogActivity ?? stampCatalogActivity)(LOCAL, o.session, o.lastActivity);
+            }
+            // WARDEN-2234: persist the pane's real cwd (blank stamps nothing).
+            if (cwd) {
+              o.cwd = cwd;
+              await (deps.stampCatalogCwd ?? stampCatalogCwd)(LOCAL, o.session, cwd);
             }
           }
         })

@@ -148,6 +148,25 @@ export async function stampCatalogActivity(host, session, lastActivity) {
   }));
 }
 
+// Persist a LIVE chat's real working directory (WARDEN-2234). The pane's cwd is
+// only observable while its tmux session is alive, so discovery records it here;
+// /api/respawn later rebuilds a lost session with `-c <cwd>`. Observation
+// intentionally OVERWRITES the stored value (the chat comes back where it last
+// was). Serialized + re-read through mutateCatalog (WARDEN-991), never a
+// snapshot write. Returns true iff the catalog was updated; false for a
+// blank/non-string cwd, a missing entry, or an identical value.
+export async function stampCatalogCwd(host, session, cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return false;
+  const next = cwd.trim();
+  return !!(await mutateCatalog((catalog) => {
+    const entry = catalog.find((c) => sameCatalogEntry(c, host, session));
+    if (!entry) return undefined;
+    if (entry.cwd === next) return undefined;
+    entry.cwd = next;
+    return catalog;
+  }));
+}
+
 // Parse ~/.ssh/config Host aliases (best-effort, no dep). Used for completion /
 // validation — discovery only scans cfg.hosts. Async (WARDEN-831): served on the
 // GET /api/ssh-hosts request path, so the read yields the event loop.
