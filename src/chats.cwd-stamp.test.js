@@ -1,0 +1,271 @@
+import { describe, it, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { parseDisplayProbe } from './chatMeta.js';
+import { buildNamesSnapshot } from './workspaceNamesTelemetry.js';
+
+/**
+ * WARDEN-2234 — persist each live tmux chat's real working directory into
+ * chats.json at discovery (stampCatalogCwd), so /api/respawn can rebuild a lost
+ * session in the right folder.
+ *
+ * config.js computes its catalog path from os.homedir() at import, so HOME is
+ * pointed at a throwaway dir BEFORE the dynamic imports (node --test runs each
+ * file in its own process).
+ */
+const TAB = '\t';
+const SECS = 1789088272;
+const MS = SECS * 1000;
+
+describe('parseDisplayProbe (tab / legacy / blank shapes)', () => {
+  it('tab shape: cwd and activity are both read', () => {
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}${SECS}\n`), { cwd: '/tmp/x', ts: MS });
+  });
+  it('legacy no-tab shape: activity only, cwd null', () => {
+    assert.deepStrictEqual(parseDisplayProbe(`${SECS}\n`), { cwd: null, ts: MS });
+  });
+  it('blank path: cwd null, activity still parsed', () => {
+    assert.deepStrictEqual(parseDisplayProbe(`${TAB}${SECS}\n`), { cwd: null, ts: MS });
+  });
+  it('garbage activity: ts null, cwd kept', () => {
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}oops\n`), { cwd: '/tmp/x', ts: null });
+  });
+  it('empty / nullish stdout reads nothing', () => {
+    assert.deepStrictEqual(parseDisplayProbe(''), { cwd: null, ts: null });
+    assert.deepStrictEqual(parseDisplayProbe(undefined), { cwd: null, ts: null });
+  });
+  it('a path containing a tab survives (only the LAST tab splits)', () => {
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/a${TAB}b${TAB}${SECS}`), { cwd: `/tmp/a${TAB}b`, ts: MS });
+  });
+});
+
+describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
+  let stampCatalogCwd, stampCatalogActivity, mutateCatalog;
+  let discoverManual, discoverAll, discoverHost;
+  let originalHome, tempHome, catPath;
+
+  const entry = (session, extra = {}) => ({ kind: 'tmux', host: '(local)', session, name: session, ...extra });
+  const seed = (entries) => fs.writeFileSync(catPath, JSON.stringify(entries, null, 2) + '\n');
+  const readCatalog = () => JSON.parse(fs.readFileSync(catPath, 'utf8'));
+
+  before(async () => {
+    originalHome = process.env.HOME;
+    tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'warden-cwdstamp-'));
+    process.env.HOME = tempHome;
+    fs.mkdirSync(path.join(tempHome, '.yatfa-warden'), { recursive: true });
+    catPath = path.join(tempHome, '.yatfa-warden', 'chats.json');
+    ({ stampCatalogCwd, stampCatalogActivity, mutateCatalog } = await import('./config.js'));
+    ({ discoverManual, discoverAll, discoverHost } = await import('./chats.js'));
+  });
+  after(() => {
+    if (originalHome !== undefined) process.env.HOME = originalHome;
+    try { fs.rmSync(tempHome, { recursive: true, force: true }); } catch { /* noop */ }
+  });
+  beforeEach(() => seed([]));
+
+  describe('stampCatalogCwd contract', () => {
+    it('persists a cwd and returns true; an identical value is a no-op (false, no rewrite)', async () => {
+      seed([entry('s')]);
+      assert.strictEqual(await stampCatalogCwd('(local)', 's', '/tmp/x'), true);
+      assert.strictEqual(readCatalog()[0].cwd, '/tmp/x');
+      const before = fs.readFileSync(catPath, 'utf8');
+      assert.strictEqual(await stampCatalogCwd('(local)', 's', '/tmp/x'), false);
+      assert.strictEqual(fs.readFileSync(catPath, 'utf8'), before);
+    });
+
+    it('observation OVERWRITES a stale stored value', async () => {
+      seed([entry('s', { cwd: '/old' })]);
+      assert.strictEqual(await stampCatalogCwd('(local)', 's', '/new'), true);
+      assert.strictEqual(readCatalog()[0].cwd, '/new');
+    });
+
+    it('blank / non-string cwd writes nothing', async () => {
+      seed([entry('s', { cwd: '/keep' })]);
+      const before = fs.readFileSync(catPath, 'utf8');
+      for (const bad of ['', '   ', null, undefined, 42, {}]) {
+        assert.strictEqual(await stampCatalogCwd('(local)', 's', bad), false);
+      }
+      assert.strictEqual(fs.readFileSync(catPath, 'utf8'), before);
+    });
+
+    it('a missing entry is a no-op (never creates one)', async () => {
+      seed([entry('known')]);
+      const before = fs.readFileSync(catPath, 'utf8');
+      assert.strictEqual(await stampCatalogCwd('(local)', 'ghost', '/tmp/x'), false);
+      assert.strictEqual(fs.readFileSync(catPath, 'utf8'), before);
+    });
+
+    it('concurrent with stampCatalogActivity: both fields land, nothing is lost', async () => {
+      seed([entry('s'), entry('t')]);
+      await Promise.all([
+        stampCatalogCwd('(local)', 's', '/tmp/x'),
+        stampCatalogActivity('(local)', 's', 900),
+        stampCatalogCwd('(local)', 't', '/tmp/y'),
+        stampCatalogActivity('(local)', 't', 800),
+      ]);
+      const cat = readCatalog();
+      const s = cat.find((c) => c.session === 's');
+      const t = cat.find((c) => c.session === 't');
+      assert.deepStrictEqual([s.cwd, s.lastActivity, t.cwd, t.lastActivity], ['/tmp/x', 900, '/tmp/y', 800]);
+    });
+
+    it('concurrent with a kill: the killed chat is not resurrected', async () => {
+      for (let i = 0; i < 20; i++) {
+        seed([entry('keepme'), entry('killme')]);
+        await Promise.all([
+          stampCatalogCwd('(local)', 'killme', '/tmp/x'),
+          mutateCatalog((cat) => cat.filter((c) => c.session !== 'killme')),
+          stampCatalogCwd('(local)', 'keepme', '/tmp/k'),
+        ]);
+        const cat = readCatalog();
+        assert.deepStrictEqual(cat.map((c) => c.session), ['keepme']);
+        assert.strictEqual(cat[0].cwd, '/tmp/k');
+      }
+    });
+  });
+
+  describe('discoverManual (remote site)', () => {
+    const ENTRIES = () => [{ host: 'prod', session: 'sess-a', name: 'A', cwd: '/w', cmd: 'claude' }];
+    const alive = { ok: true, stdout: '1 sess-a\n' };
+    const run = (stdout, extra = {}) => ({
+      runWithPool: async () => alive,
+      run: async () => ({ ok: true, stdout }),
+      ...extra,
+    });
+
+    it('tab shape stamps BOTH activity and cwd from the single probe', async () => {
+      const acts = [], cwds = [];
+      let seenCmd = '', calls = 0;
+      const res = await discoverManual('prod', ENTRIES(), {}, {}, {
+        runWithPool: async () => alive,
+        run: async (_h, cmd) => { calls++; seenCmd = cmd; return { ok: true, stdout: `/tmp/x${TAB}${SECS}\n` }; },
+        stampCatalogActivity: async (...a) => { acts.push(a); },
+        stampCatalogCwd: async (...a) => { cwds.push(a); },
+      });
+      assert.strictEqual(calls, 1, 'still ONE display-message per active session');
+      assert.ok(seenCmd.includes(`'#{pane_current_path}${TAB}#{window_activity}'`), 'literal tab in the format, not backslash-t');
+      assert.deepStrictEqual(acts, [['prod', 'sess-a', MS]]);
+      assert.deepStrictEqual(cwds, [['prod', 'sess-a', '/tmp/x']]);
+      assert.strictEqual(res[0].lastActivity, MS);
+      assert.strictEqual(res[0].cwd, '/tmp/x');
+    });
+
+    it('legacy no-tab shape stamps activity only', async () => {
+      const cwds = [], acts = [];
+      const res = await discoverManual('prod', ENTRIES(), {}, {}, run(`${SECS}\n`, {
+        stampCatalogActivity: async (...a) => { acts.push(a); },
+        stampCatalogCwd: async (...a) => { cwds.push(a); },
+      }));
+      assert.strictEqual(acts.length, 1);
+      assert.deepStrictEqual(cwds, []);
+      assert.strictEqual(res[0].cwd, '/w', 'the stored cwd is untouched');
+    });
+
+    it('blank path stamps no cwd but still stamps activity', async () => {
+      const cwds = [], acts = [];
+      await discoverManual('prod', ENTRIES(), {}, {}, run(`${TAB}${SECS}\n`, {
+        stampCatalogActivity: async (...a) => { acts.push(a); },
+        stampCatalogCwd: async (...a) => { cwds.push(a); },
+      }));
+      assert.strictEqual(acts.length, 1);
+      assert.deepStrictEqual(cwds, []);
+    });
+
+    it('a failed probe stamps nothing and leaves the stored cwd', async () => {
+      const res = await discoverManual('prod', ENTRIES(), {}, {}, {
+        runWithPool: async () => alive,
+        run: async () => ({ ok: false, stdout: `/tmp/x${TAB}${SECS}` }),
+        stampCatalogActivity: async () => { throw new Error('no stamp'); },
+        stampCatalogCwd: async () => { throw new Error('no stamp'); },
+      });
+      assert.strictEqual(res[0].cwd, '/w');
+    });
+
+    it('lean (activity:false) issues no per-session read and no stamp', async () => {
+      const res = await discoverManual('prod', ENTRIES(), {}, { activity: false }, {
+        runWithPool: async () => alive,
+        run: async () => { throw new Error('lean must not probe'); },
+        stampCatalogActivity: async () => { throw new Error('lean must not stamp'); },
+        stampCatalogCwd: async () => { throw new Error('lean must not stamp'); },
+      });
+      assert.strictEqual(res[0].cwd, '/w');
+    });
+  });
+
+  describe('local sites (discoverAll catalog branch + discoverHost LOCAL)', () => {
+    const LOCAL = '(local)';
+    const mkTmux = (stdout, ok = true) => {
+      const calls = [];
+      const fn = async (args) => { calls.push(args); return { ok, stdout }; };
+      fn.calls = calls;
+      return fn;
+    };
+    const aliveS = async () => ({ ok: true, alive: new Set(['s']) });
+    const cfg = {};
+    const deps = (runLocalTmux, extra = {}) => ({
+      runLocalTmux, localAliveSessions: aliveS, discover: async () => ({ ok: true, chats: [] }), ...extra,
+    });
+
+    it('discoverHost: tab shape persists cwd + activity into chats.json', async () => {
+      seed([entry('s', { cwd: '' })]);
+      const tmux = mkTmux(`/tmp/x${TAB}${SECS}\n`);
+      const { chats } = await discoverHost(LOCAL, cfg, deps(tmux));
+      assert.deepStrictEqual(tmux.calls[0].slice(0, 4), ['display-message', '-p', '-t', 's']);
+      assert.strictEqual(tmux.calls[0][4], `#{pane_current_path}${TAB}#{window_activity}`);
+      assert.strictEqual(chats[0].cwd, '/tmp/x');
+      const saved = readCatalog()[0];
+      assert.strictEqual(saved.cwd, '/tmp/x');
+      assert.strictEqual(saved.lastActivity, MS);
+    });
+
+    it('discoverHost: legacy no-tab shape keeps stored cwd, stamps activity', async () => {
+      seed([entry('s', { cwd: '/keep' })]);
+      await discoverHost(LOCAL, cfg, deps(mkTmux(`${SECS}\n`)));
+      const saved = readCatalog()[0];
+      assert.strictEqual(saved.cwd, '/keep');
+      assert.strictEqual(saved.lastActivity, MS);
+    });
+
+    it('discoverHost: blank path and failed probe leave the stored cwd untouched', async () => {
+      seed([entry('s', { cwd: '/keep' })]);
+      await discoverHost(LOCAL, cfg, deps(mkTmux(`${TAB}${SECS}\n`)));
+      assert.strictEqual(readCatalog()[0].cwd, '/keep');
+      await discoverHost(LOCAL, cfg, deps(mkTmux(`/tmp/x${TAB}${SECS}\n`, false)));
+      assert.strictEqual(readCatalog()[0].cwd, '/keep');
+    });
+
+    it('discoverAll (non-lean): tab shape persists cwd', async () => {
+      seed([entry('s', { cwd: '' })]);
+      const tmux = mkTmux(`/tmp/y${TAB}${SECS}\n`);
+      // discoverAll resolves local liveness via the real localAliveSessions; feed
+      // it through a catalog entry whose session we make alive by injecting tmux.
+      const { chats } = await discoverAll([], cfg, {}, deps(tmux, { loadCatalog: async () => readCatalog() }));
+      assert.strictEqual(tmux.calls.length, 1);
+      assert.strictEqual(readCatalog()[0].cwd, '/tmp/y');
+      assert.strictEqual(chats[0].cwd, '/tmp/y');
+    });
+
+    it('discoverAll lean (activity:false): no per-session display-message', async () => {
+      seed([entry('s', { cwd: '/keep' })]);
+      const tmux = mkTmux(`/tmp/y${TAB}${SECS}\n`);
+      await discoverAll([], cfg, { activity: false }, deps(tmux, { loadCatalog: async () => readCatalog() }));
+      assert.deepStrictEqual(tmux.calls, []);
+      assert.strictEqual(readCatalog()[0].cwd, '/keep');
+    });
+  });
+
+  describe('privacy fence', () => {
+    it('buildNamesSnapshot ships only name strings, never cwd', () => {
+      const snap = buildNamesSnapshot([
+        { name: 'Alpha', cwd: '/home/secret/project', host: 'h', session: 's1' },
+        { name: 'Beta', cwd: '/tmp/x', host: 'h', session: 's2' },
+      ]);
+      const wire = JSON.stringify(snap);
+      assert.ok(!wire.includes('/home/secret'));
+      assert.ok(!wire.includes('/tmp/x'));
+      assert.ok(!wire.includes('cwd'));
+    });
+  });
+});
