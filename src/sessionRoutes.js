@@ -1,7 +1,9 @@
 import express from 'express';
-import { loadCatalog, mutateCatalog, sameCatalogEntry } from './config.js';
+import { loadCatalog, mutateCatalog, sameCatalogEntry, normalizeRestoreCmd } from './config.js';
 import { hasSession, spawn as spawnTmux, kill as killTmux } from './tmux.js';
 import { splitCmd, detectClaude, validateHost } from './ssh.js';
+import { isNativeLocal } from './winsession.js';
+import { buildRestorePromptArgv } from './restorePrompt.js';
 import { appendEvent } from './activity.js';
 import { uninstallCompanion, recordCompanionUninstall } from './companion.js';
 
@@ -293,6 +295,13 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
     const resolved = await resolveClaudeCmd(chat.host, chat.cmd);
     if (resolved.error) return res.status(400).json({ error: resolved.error });
     const spawnChat = { host: chat.host, session: chat.session, cwd: chat.cwd || '', cmd: resolved.cmd };
+    // WARDEN-2242: a plain-shell chat (cmd '') that carries a restoreCmd boots
+    // into a "Run <restoreCmd>? [y/N]" prompt — restore asks, never silently
+    // runs. Every other chat (a cmd, no restoreCmd) and the native Windows local
+    // path (winsession.js has no `sh`) respawn exactly as before.
+    const restoreCmd = chat.cmd === '' && !(chat.host === LOCAL && isNativeLocal())
+      ? normalizeRestoreCmd(chat.restoreCmd) : null;
+    if (restoreCmd) spawnChat.argv = buildRestorePromptArgv(restoreCmd);
     try { await spawnTmux(spawnChat); }
     catch (e) { return res.status(500).json({ error: e.message }); }
     // `new-session -d` returns ok even when the inner command fails to start, so
