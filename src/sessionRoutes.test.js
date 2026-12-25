@@ -85,6 +85,7 @@ process.env.CLAUDE_CODE_EXECPATH = claudeStub;
 const { createSessionRouter } = await import('./sessionRoutes.js');
 const { loadCatalog, saveCatalog } = await import('./config.js');
 const { readEvents } = await import('./activity.js');
+const { buildRestorePromptArgv } = await import('./restorePrompt.js');
 
 const LOCAL = '(local)';
 const REMOTE = 'user@other.example';
@@ -360,6 +361,31 @@ describe('POST /api/respawn', () => {
     assert.deepEqual(subcommands().filter((s) => s !== 'has-session'), ['kill-session', 'new-session']);
     assert.deepEqual(tmuxArgs('new-session'), ['new-session', '-d', '-s', 'sh', '-x', '120', '-y', '32', '-c', '/tmp']);
     assert.equal(isAlive('sh'), true);
+  });
+
+  it('WARDEN-2242: a plain-shell chat WITH a restoreCmd respawns into the restore prompt argv (cwd kept)', async () => {
+    const restoreCmd = `claude --resume 'x y' "z" $(id); ls && true`;
+    chatsById.rp = tmuxChat('rp', { cmd: '', cwd: '/tmp', restoreCmd });
+    const r = await post('/api/respawn', { id: 'rp' });
+    assert.deepEqual(r, { status: 200, body: { ok: true } });
+    // The shim logs one \037-joined line per call and the script is multi-line,
+    // so compare the raw log text instead of the line-split argv.
+    const argv = buildRestorePromptArgv(restoreCmd);
+    const expected = ['new-session', '-d', '-s', 'rp', '-x', '120', '-y', '32', '-c', '/tmp', ...argv]
+      .map((a) => `${a}\x1f`).join('');
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes(expected), 'new-session got the restore prompt argv after -c cwd');
+    assert.equal(argv[4], restoreCmd);
+  });
+
+  it('WARDEN-2242: no restoreCmd, an unusable one, or a non-empty cmd respawn exactly as before', async () => {
+    chatsById.a = tmuxChat('a', { cmd: '', cwd: '/tmp' });
+    chatsById.b = tmuxChat('b', { cmd: '', cwd: '/tmp', restoreCmd: '   ' });
+    chatsById.c = tmuxChat('c', { cmd: 'bash', cwd: '/tmp', restoreCmd: 'claude --resume' });
+    for (const id of ['a', 'b', 'c']) assert.equal((await post('/api/respawn', { id })).status, 200, id);
+    const ns = callsOf('new-session');
+    assert.deepEqual(ns[0], ['new-session', '-d', '-s', 'a', '-x', '120', '-y', '32', '-c', '/tmp']);
+    assert.deepEqual(ns[1], ['new-session', '-d', '-s', 'b', '-x', '120', '-y', '32', '-c', '/tmp']);
+    assert.deepEqual(ns[2], ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/tmp', 'bash']);
   });
 
   it('400s with the preflight error before touching tmux', async () => {

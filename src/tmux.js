@@ -331,7 +331,11 @@ export async function spawn(chat, _cfg, deps = {}) {
   // had them shredded into separate argv elements along with the spaces inside
   // them; now the quotes group the span and are consumed. Unquoted input — every
   // cmd this repo actually writes — splits identically to before.
-  const cmdParts = chat.cmd ? splitCmd(chat.cmd) : [];
+  //
+  // `chat.argv` (WARDEN-2242, the restore prompt) is an already-split argv that
+  // REPLACES the splitCmd result verbatim — never re-split, so an element with
+  // spaces/quotes stays one argument. Absent, the path above is unchanged.
+  const cmdParts = Array.isArray(chat.argv) ? chat.argv : (chat.cmd ? splitCmd(chat.cmd) : []);
   const args = ['new-session', '-d', '-s', s, '-x', '120', '-y', '32'];
   if (cwd) args.push('-c', cwd);
   args.push(...cmdParts);
