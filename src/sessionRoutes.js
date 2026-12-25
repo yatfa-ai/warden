@@ -1,5 +1,5 @@
 import express from 'express';
-import { loadCatalog, mutateCatalog, sameCatalogEntry, normalizeRestoreCmd } from './config.js';
+import { loadCatalog, mutateCatalog, sameCatalogEntry, defaultChatName, normalizeRestoreCmd } from './config.js';
 import { hasSession, spawn as spawnTmux, kill as killTmux, probeSession } from './tmux.js';
 import { classifyProbe } from './sessionRecovery.js';
 import { splitCmd, detectClaude, validateHost } from './ssh.js';
@@ -61,6 +61,8 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
       const entry = catalog.find((c) => sameCatalogEntry(c, host, session));
       if (!entry) return undefined;
       entry.name = name;
+      // The owner chose this text — it is no longer a generated default (WARDEN-2254).
+      delete entry.nameAuto;
       return catalog;
     });
     if (!updated) return res.status(404).json({ error: 'not a renameable chat' });
@@ -80,14 +82,27 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
     if (r.error) return res.status(404).json(r);
     const chat = r.chat;
     if (chat.kind !== 'tmux') return res.status(400).json({ error: 'only spawned shell sessions can be saved' });
+    let savedName;
     const updated = await mutateCatalog((catalog) => {
+      savedName = undefined;
       const entry = catalog.find((c) => sameCatalogEntry(c, chat.host, chat.session));
       if (!entry) return undefined;
       if (!entry.temporary) return catalog; // already saved — no write needed
-      return catalog.map((c) => (sameCatalogEntry(c, chat.host, chat.session) ? { ...c, temporary: false } : c));
+      // WARDEN-2254 — a shell still carrying its generated tmux id as its name gets a
+      // readable folder-based default and is flagged `nameAuto` (the telemetry names
+      // snapshot withholds auto names). A user-given name is never touched; no cwd
+      // → no default, entry unchanged. Other entries are the uniqueness universe.
+      const others = catalog.filter((c) => c !== entry);
+      const generated = !entry.name || entry.name === entry.session;
+      const autoName = generated ? defaultChatName(others, entry.host || LOCAL, entry.cwd) : null;
+      savedName = autoName || undefined;
+      return catalog.map((c) => {
+        if (!sameCatalogEntry(c, chat.host, chat.session)) return c;
+        return autoName ? { ...c, temporary: false, name: autoName, nameAuto: true } : { ...c, temporary: false };
+      });
     });
     if (!updated) return res.status(404).json({ error: 'no saved session matches this id' });
-    res.json({ ok: true, chat: { ...chat, temporary: false } });
+    res.json({ ok: true, chat: { ...chat, temporary: false, ...(savedName ? { name: savedName, nameAuto: true } : {}) } });
   });
 
   // Spawn a chat (always tmux). host '(local)' → this machine; remote → host tmux.

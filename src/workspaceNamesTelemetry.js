@@ -103,6 +103,9 @@ export function stripOwnHost(name, host) {
  * constant RESUMED_SESSION_LABEL instead, so all such rows collapse to one
  * entry. When in doubt, strip more. Dedup, cap and `truncated` are unchanged.
  *
+ * AUTO-NAME RULE (WARDEN-2254): a row with `nameAuto === true` (POST /api/save-session's
+ * folder-based default) counts toward `chatCount` and contributes no string.
+ *
  * HOST-ALIAS RULE (WARDEN-1564, applied AFTER the resume rule, which wins): the
  * row's own `host` (other than '(local)') is replaced by HOST_LABEL wherever it
  * appears in the name — see stripOwnHost. Rows still count toward `chatCount`;
@@ -117,10 +120,15 @@ export function buildNamesSnapshot(chats, max = NAMES_MAX) {
   const names = [];
   const seen = new Set();
   let named = 0;
+  let autoNamed = 0;
   for (const chat of list) {
     const name = chat && typeof chat === 'object' ? chat.name : undefined;
     if (typeof name !== 'string' || name.length === 0) continue;
     named += 1;
+    // AUTO-NAME RULE (WARDEN-2254): a saved shell's default name is derived from its
+    // working-directory basename — a path segment, which WARDEN-443 excludes. The row
+    // still counts toward `chatCount` but contributes no text at all.
+    if (chat.nameAuto === true) { autoNamed += 1; continue; }
     const session = chat.session;
     const label =
       typeof session === 'string' && RESUME_SESSION_RE.test(session) && name !== session
@@ -133,7 +141,9 @@ export function buildNamesSnapshot(chats, max = NAMES_MAX) {
   return {
     chats: names,
     chatCount: named,
-    truncated: named > names.length,
+    // `truncated` means the CAP bit (or rows collapsed into one label), never that
+    // auto-named rows were withheld.
+    truncated: named - autoNamed > names.length,
   };
 }
 

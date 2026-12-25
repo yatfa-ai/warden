@@ -1,7 +1,7 @@
 import { describe, it, mock, afterEach } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
-import { load, loadCatalog } from './config.js';
+import { load, loadCatalog, defaultChatName } from './config.js';
 
 // `load()` reads `~/.yatfa-warden/config.json` via fs.readFileSync. We mock that
 // call to drive the merge/default behavior deterministically (no real file I/O).
@@ -307,5 +307,54 @@ describe('chats.json revive hook (reviveCatalog via loadCatalog — WARDEN-1351)
     seedChats(JSON.stringify([modern]));
     const [e] = await loadCatalog();
     assert.deepStrictEqual(e, modern, 'no key added, removed, or rewritten — the hook must not be simplifiable into a lossy one');
+  });
+});
+
+// WARDEN-2254 — defaultChatName: the folder-based default a saved shell is given.
+describe('defaultChatName (WARDEN-2254)', () => {
+  const L = '(local)';
+
+  it('uses the basename of cwd, handling / and \\ separators and trailing separators', () => {
+    assert.strictEqual(defaultChatName([], L, '/home/u/repo'), 'repo');
+    assert.strictEqual(defaultChatName([], L, '/home/u/repo///'), 'repo');
+    assert.strictEqual(defaultChatName([], L, 'C:\\Users\\u\\proj\\'), 'proj');
+    assert.strictEqual(defaultChatName([], L, '  /srv/app  '), 'app');
+  });
+
+  it('returns null when there is no usable cwd or basename', () => {
+    for (const cwd of [undefined, null, '', '   ', '/', '///', 'C:\\', 42]) {
+      assert.strictEqual(defaultChatName([], L, cwd), null, String(cwd));
+    }
+  });
+
+  it('appends " 2", " 3", … when the base is taken on the SAME host (case-insensitive)', () => {
+    const cat = [{ host: L, name: 'Repo' }, { host: L, name: 'repo 2' }];
+    assert.strictEqual(defaultChatName(cat, L, '/x/repo'), 'repo 3');
+  });
+
+  it('names on another host (or a host-less legacy entry vs a remote) do not collide', () => {
+    const cat = [{ host: 'box', name: 'repo' }];
+    assert.strictEqual(defaultChatName(cat, L, '/x/repo'), 'repo');
+    assert.strictEqual(defaultChatName([{ name: 'repo' }], L, '/x/repo'), 'repo 2', 'a host-less entry is local');
+  });
+
+  it('caps the whole name, suffix included, at 60 chars', () => {
+    const long = 'x'.repeat(80);
+    const first = defaultChatName([], L, `/a/${long}`);
+    assert.strictEqual(first, 'x'.repeat(60));
+    const second = defaultChatName([{ host: L, name: first }], L, `/a/${long}`);
+    assert.strictEqual(second.length, 60);
+    assert.ok(second.endsWith(' 2'));
+  });
+});
+
+describe('chats.json nameAuto round trip (WARDEN-2254)', () => {
+  afterEach(() => { mock.restoreAll(); });
+  it('reviveCatalog keeps the unknown `nameAuto` key', async () => {
+    mock.method(fs.promises, 'readFile', async () =>
+      JSON.stringify([{ kind: 'tmux', host: '(local)', session: 's', name: 'repo', nameAuto: true }]));
+    const [e] = await loadCatalog();
+    assert.strictEqual(e.nameAuto, true);
+    assert.strictEqual(e.name, 'repo');
   });
 });

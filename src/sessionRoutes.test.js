@@ -245,6 +245,63 @@ describe('POST /api/save-session', () => {
     assert.equal(cat.find((c) => c.host === REMOTE).temporary, true);
   });
 
+  it('auto-names saved shells from the cwd basename: `repo`, `repo 2`, in chats.json, the response and /api/chats-visible catalog (WARDEN-2254)', async () => {
+    chatsById.a = tmuxChat('shell-aaaaaa', { cwd: '/home/u/repo', name: 'shell-aaaaaa', temporary: true });
+    chatsById.b = tmuxChat('shell-bbbbbb', { cwd: '/home/u/repo', name: 'shell-bbbbbb', temporary: true });
+    await saveCatalog([
+      { kind: 'tmux', host: LOCAL, session: 'shell-aaaaaa', name: 'shell-aaaaaa', cwd: '/home/u/repo', cmd: '', temporary: true },
+      { kind: 'tmux', host: LOCAL, session: 'shell-bbbbbb', name: 'shell-bbbbbb', cwd: '/home/u/repo', cmd: '', temporary: true },
+    ]);
+    const a = await post('/api/save-session', { id: 'a' });
+    const b = await post('/api/save-session', { id: 'b' });
+    assert.equal(a.body.chat.name, 'repo');
+    assert.equal(b.body.chat.name, 'repo 2');
+    const cat = await loadCatalog();
+    assert.deepEqual(cat.map((c) => [c.name, c.nameAuto, c.temporary]), [['repo', true, false], ['repo 2', true, false]]);
+  });
+
+  it('never touches a user-given name on save, and a later rename drops nameAuto (WARDEN-2254)', async () => {
+    chatsById.u = tmuxChat('u', { cwd: '/home/u/repo', name: 'Release train', temporary: true });
+    await saveCatalog([{ kind: 'tmux', host: LOCAL, session: 'u', name: 'Release train', cwd: '/home/u/repo', cmd: '', temporary: true }]);
+    const r = await post('/api/save-session', { id: 'u' });
+    assert.equal(r.body.chat.name, 'Release train');
+    let [e] = await loadCatalog();
+    assert.equal(e.name, 'Release train');
+    assert.ok(!('nameAuto' in e));
+
+    chatsById.v = tmuxChat('shell-cccccc', { cwd: '/home/u/other', name: 'shell-cccccc', temporary: true });
+    await saveCatalog([{ kind: 'tmux', host: LOCAL, session: 'shell-cccccc', name: 'shell-cccccc', cwd: '/home/u/other', cmd: '', temporary: true }]);
+    await post('/api/save-session', { id: 'v' });
+    [e] = await loadCatalog();
+    assert.equal(e.nameAuto, true);
+    const rn = await post('/api/rename', { session: 'shell-cccccc', name: 'Mine' });
+    assert.equal(rn.status, 200);
+    [e] = await loadCatalog();
+    assert.equal(e.name, 'Mine');
+    assert.ok(!('nameAuto' in e), 'an owner rename wins and clears the auto flag');
+  });
+
+  it('an entry with no cwd keeps its name and gets no nameAuto (WARDEN-2254)', async () => {
+    chatsById.n = tmuxChat('shell-dddddd', { cwd: '', name: 'shell-dddddd', temporary: true });
+    await saveCatalog([{ kind: 'tmux', host: LOCAL, session: 'shell-dddddd', name: 'shell-dddddd', cmd: '', temporary: true }]);
+    const r = await post('/api/save-session', { id: 'n' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.chat.name, 'shell-dddddd');
+    const [e] = await loadCatalog();
+    assert.equal(e.name, 'shell-dddddd');
+    assert.ok(!('nameAuto' in e));
+  });
+
+  it('re-saving an already-saved auto-named entry is a no-op (idempotent, name unchanged) (WARDEN-2254)', async () => {
+    chatsById.t = tmuxChat('t', { cwd: '/x/repo' });
+    await saveCatalog([{ kind: 'tmux', host: LOCAL, session: 't', name: 'repo', nameAuto: true, cwd: '/x/repo' }]);
+    const r = await post('/api/save-session', { id: 't' });
+    assert.equal(r.status, 200);
+    const [e] = await loadCatalog();
+    assert.equal(e.name, 'repo');
+    assert.equal(e.nameAuto, true);
+  });
+
   it('saving an already-saved entry is an idempotent ok', async () => {
     chatsById.t = tmuxChat('t');
     await saveCatalog([{ kind: 'tmux', host: LOCAL, session: 't', name: 't' }]);

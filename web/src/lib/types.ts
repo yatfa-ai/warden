@@ -18,6 +18,9 @@ export interface Chat {
   // — unsaved sessions are never listed. Rides the spawn response and
   // /api/discover's temporaryChats.
   temporary?: boolean;
+  // WARDEN-2254: `name` is the server's generated folder-based default (set by
+  // /api/save-session, cleared by /api/rename), not owner text.
+  nameAuto?: boolean;
   active?: boolean | null;  // null = undiscovered (lazy mode, before host is clicked)
   status?: string;
   lastActivity?: number;  // Timestamp of last activity (ms since epoch)

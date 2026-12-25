@@ -132,6 +132,15 @@ describe('temporary shell sessions — unnamed spawn, unlisted, saveable (WARDEN
     // It is now listed like any saved session.
     const listed = (await (await fetch(`${baseUrl}/api/chats`)).json()).chats;
     assert.ok(listed.some((c) => c.session === before.session), 'the saved session appears in the list');
+    // WARDEN-2254 — saving renames the generated shell-xxxx id to a folder-based default,
+    // and /api/chats serves it (with the nameAuto flag the telemetry snapshot reads).
+    const folder = path.basename(before.cwd);
+    assert.equal(body.chat.name, folder);
+    assert.equal(after.name, folder);
+    assert.equal(after.nameAuto, true);
+    const served = listed.find((c) => c.session === before.session);
+    assert.equal(served.name, folder);
+    assert.equal(served.nameAuto, true);
   });
 
   it('save-session is idempotent on an already-saved entry', async () => {
