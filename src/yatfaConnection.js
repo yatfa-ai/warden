@@ -102,6 +102,11 @@ export function createYatfaConnection({
     const norm = client.normalizeBaseUrl(address);
     if (!norm.ok) return { ok: false, error: 'invalid_address', message: norm.message };
 
+    // An approved token is being written right now: let that finish first, so
+    // the checks below see the real outcome (connected -> refused, failed ->
+    // free to start again) instead of aborting an attempt that already won.
+    if (saving) await saving.catch(() => {});
+
     if (mem.state !== 'awaiting_approval') {
       const d = await safeDescribe();
       if (d.connected) return { ok: false, error: 'already_connected', message: MSG.alreadyConnected };

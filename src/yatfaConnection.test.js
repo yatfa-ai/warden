@@ -227,6 +227,43 @@ describe('begin / cancel supersession', () => {
     assert.deepEqual(await env.store.load(), { ok: false, reason: 'none' });
   });
 
+  test('a begin while the approved token is being saved is refused as already_connected, with no second attempt', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'warden-yconn-gate-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const real = createYatfaCredentialStore({ file: path.join(dir, 'yatfa-credential.json') });
+    let release;
+    let saveStarted = false;
+    const gate = new Promise((r) => { release = r; });
+    const store = {
+      load: () => real.load(),
+      describe: () => real.describe(),
+      clear: () => real.clear(),
+      save: async (rec) => { saveStarted = true; await gate; return real.save(rec); },
+    };
+    const env = await setup(t, { store });
+    env.si.script({ poll: { pending: 0, then: 'approved' } });
+    await env.conn.begin(env.si.origin);
+    await until(() => saveStarted, 'save in flight');
+
+    const connectsBefore = env.si.requests('POST', realClient.CONNECT_PATH).length;
+    let second;
+    const secondP = env.conn.begin(env.si.origin).then((r) => { second = r; });
+    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+    assert.equal(second, undefined, 'begin waits for the in-flight save rather than racing it');
+    release();
+    await secondP;
+    await env.conn.idle();
+
+    assert.equal(second.ok, false);
+    assert.equal(second.error, 'already_connected');
+    assert.equal(env.si.requests('POST', realClient.CONNECT_PATH).length, connectsBefore, 'no second connect started');
+    const s = await env.conn.status();
+    assert.equal(s.state, 'connected');
+    assert.equal((await env.store.load()).ok, true);
+    // cancel stays a no-op on a connected manager (no leaked loop to cancel)
+    assert.equal((await env.conn.cancel()).state, 'connected');
+  });
+
   test('cancel on an idle manager is a harmless no-op', async (t) => {
     const env = await setup(t);
     const r = await env.conn.cancel();
