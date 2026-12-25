@@ -70,6 +70,37 @@ export function sameCatalogEntry(c, host, session) {
   return catalogKey(c) === catalogKey({ host, session });
 }
 
+// Max length of a chat's display name — the same cap POST /api/rename applies.
+const CHAT_NAME_MAX = 60;
+
+// A readable default display name for a saved shell (WARDEN-2254): the last
+// segment of its working directory, so several saved shells in one repo read as
+// `repo`, `repo 2`, `repo 3` instead of the generated tmux ids (`shell-0fipj8`).
+// Pure: the caller decides whether the entry is eligible and applies the result.
+//
+// `cwd` may use `/` or `\` separators (remote hosts can be Windows); trailing
+// separators are trimmed. No cwd, or one with no basename (`/`, `C:\`), → null
+// and the caller leaves the entry untouched. Uniqueness is among catalog entries
+// of the SAME host (case-insensitive on `name`): a taken base gets ` 2`, ` 3`, …
+// The whole name, suffix included, stays within CHAT_NAME_MAX.
+export function defaultChatName(catalog, host, cwd) {
+  if (typeof cwd !== 'string') return null;
+  const parts = cwd.trim().replace(/[\\/]+$/, '').split(/[\\/]/);
+  const base = (parts[parts.length - 1] || '').trim();
+  // A bare Windows drive root (`C:`) is not a folder name.
+  if (!base || /^[A-Za-z]:$/.test(base)) return null;
+  const hostKey = host || LOCAL;
+  const taken = new Set(
+    (Array.isArray(catalog) ? catalog : [])
+      .filter((c) => c && (c.host || LOCAL) === hostKey && typeof c.name === 'string')
+      .map((c) => c.name.toLowerCase()),
+  );
+  const fit = (suffix) => base.slice(0, CHAT_NAME_MAX - suffix.length).trimEnd() + suffix;
+  let candidate = fit('');
+  for (let n = 2; taken.has(candidate.toLowerCase()); n += 1) candidate = fit(` ${n}`);
+  return candidate;
+}
+
 // Defensive read + legacy migration of the catalog. The revive hook enforces the
 // array shape (a syntactically-valid-but-wrong-type file is recovered, not
 // propagated) and folds legacy entries forward. Async (WARDEN-831): reads on the

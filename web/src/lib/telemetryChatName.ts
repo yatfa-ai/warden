@@ -33,15 +33,18 @@ export function stripOwnHost(name: string, host: unknown): string {
 
 /**
  * The chat name that may be pushed to the telemetry source.
- * `undefined` for no chat / empty or non-string name; RESUMED_SESSION_LABEL for
+ * `undefined` for no chat / empty or non-string name / an auto-generated name; RESUMED_SESSION_LABEL for
  * a resume-spawned chat whose name differs from its session; else `chat.name`
  * with the chat's own host alias replaced by HOST_LABEL.
  */
 export function telemetryChatName(
-  chat: Pick<Chat, 'name' | 'session' | 'host'> | null | undefined,
+  chat: Pick<Chat, 'name' | 'session' | 'host' | 'nameAuto'> | null | undefined,
 ): string | undefined {
   const name: unknown = chat && typeof chat === 'object' ? chat.name : undefined;
   if (typeof name !== 'string' || name.length === 0) return undefined;
+  // WARDEN-2254: a saved shell's generated folder-based default is a path segment —
+  // withheld entirely, mirroring the `nameAuto` rule in buildNamesSnapshot.
+  if (chat!.nameAuto === true) return undefined;
   const session: unknown = chat!.session;
   if (typeof session === 'string' && RESUME_SESSION_RE.test(session) && name !== session) {
     return RESUMED_SESSION_LABEL;

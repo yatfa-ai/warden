@@ -384,3 +384,20 @@ test('host alias: the resume rule still wins over the host rule', () => {
   ]);
   assert.deepEqual(snapshot.chats, [RESUMED_SESSION_LABEL]);
 });
+
+// WARDEN-2254 — a saved shell's auto-generated, folder-based name is a path segment.
+test('an auto-named row (nameAuto) raises chatCount but emits no string; a renamed row ships as before', () => {
+  const snapshot = buildNamesSnapshot([
+    chatRow('repo', { session: 'shell-0fipj8', nameAuto: true }),
+    chatRow('repo 2', { session: 'shell-1abcde', nameAuto: true }),
+    chatRow('My release train', { session: 'shell-2xyzzy' }), // renamed: nameAuto dropped
+  ]);
+  assert.deepEqual(snapshot.chats, ['My release train']);
+  assert.equal(snapshot.chatCount, 3, 'auto rows still count toward the true catalog size');
+  assert.equal(snapshot.truncated, false, 'withheld auto names are not a cap hit');
+});
+
+test('only nameAuto === true withholds — a truthy look-alike does not', () => {
+  const snapshot = buildNamesSnapshot([chatRow('a', { nameAuto: 'yes' }), chatRow('b', { nameAuto: false })]);
+  assert.deepEqual(snapshot.chats, ['a', 'b']);
+});

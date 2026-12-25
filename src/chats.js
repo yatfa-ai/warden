@@ -575,6 +575,7 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
         active, status: active ? 'running' : 'idle',
         lastActivity: e.lastActivity ?? null,
         ...(e.temporary ? { temporary: true } : {}),
+        ...(e.nameAuto ? { nameAuto: true } : {}),
       }));
 
       // Capture activity timestamps concurrently for active local sessions.
@@ -656,6 +657,9 @@ function toCatalogChat(host, entry, active, lastActivity) {
     // every surface while the in-memory cache — and therefore resolve()/pane
     // attach/kill — still sees it.
     ...(entry.temporary ? { temporary: true } : {}),
+    // WARDEN-2254: the name is a generated folder default, not owner text — the
+    // telemetry names snapshot withholds it.
+    ...(entry.nameAuto ? { nameAuto: true } : {}),
   };
 }
 // Remove dead temporary entries from the catalog: "temporary + stopped → gone

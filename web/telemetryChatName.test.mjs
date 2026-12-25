@@ -111,3 +111,11 @@ test('parity table: host-bearing rows — renderer === producer snapshot', () =>
     assert.equal(telemetryChatName(row), buildNamesSnapshot([row]).chats[0], JSON.stringify(row));
   }
 });
+
+test('an auto-generated (nameAuto) name is withheld, in parity with buildNamesSnapshot', () => {
+  const auto = { host: '(local)', session: 'shell-0fipj8', name: 'repo', nameAuto: true };
+  assert.equal(telemetryChatName(auto), undefined);
+  assert.equal(telemetryChatName(auto), buildNamesSnapshot([auto]).chats[0]);
+  const renamed = { host: '(local)', session: 'shell-0fipj8', name: 'My repo' };
+  assert.equal(telemetryChatName(renamed), 'My repo');
+});
