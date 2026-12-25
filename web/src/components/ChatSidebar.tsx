@@ -114,6 +114,8 @@ export interface ChatSidebarProps {
   onReopenClosed: (id: string) => void;
   /** Recreate a stopped saved session: a fresh process, same name + directory. */
   onRespawn: (id: string) => void;
+  /** Recreate every confirmed-dead saved chat of a host in one action (WARDEN-2250). */
+  onRespawnStopped: (host: string) => void | Promise<void>;
   /** Delete a saved session (kill + forget; confirm-gated in App). */
   onKill: (id: string) => void;
   onRename: (session: string, kind: string, name: string, host?: string) => void;
@@ -128,7 +130,7 @@ type SidebarView = { kind: 'root' } | { kind: 'host'; host: string } | { kind: '
 
 export function ChatSidebar({
   chats, tempChats, hosts, onOpenChat, onSpawnShell, onSaveSession,
-  onReopenClosed, onRespawn, onKill, onRename, onRefresh, onDiscoverHost, loading,
+  onReopenClosed, onRespawn, onRespawnStopped, onKill, onRename, onRefresh, onDiscoverHost, loading,
   discoverErrors,
 }: ChatSidebarProps) {
   // Host connectivity (WARDEN-1651): subscribed here, not threaded from App — one shared TanStack key
@@ -441,7 +443,7 @@ export function ChatSidebar({
   const renderSavedGroups = (
     workingSorted: Chat[],
     stoppedSorted: Chat[],
-    opts: { showHost?: boolean; query: string; workingNote?: React.ReactNode; stoppedNote?: React.ReactNode },
+    opts: { showHost?: boolean; query: string; workingNote?: React.ReactNode; stoppedNote?: React.ReactNode; stoppedAction?: React.ReactNode },
   ) => (
     <>
       {workingSorted.length > 0 && (
@@ -460,6 +462,7 @@ export function ChatSidebar({
             stopped<span className="ml-auto font-normal normal-case tracking-normal text-muted-foreground">{stoppedSorted.length}</span>
           </div>
           {opts.stoppedNote}
+          {opts.stoppedAction}
           {renderRows(stoppedSorted, { showHost: opts.showHost, query: opts.query })}
         </>
       )}
@@ -467,6 +470,13 @@ export function ChatSidebar({
   );
 
   // ---- view bodies ----
+
+  // "Restore all" in flight, per host: disables the button until the batch settles (WARDEN-2250).
+  const [restoringHost, setRestoringHost] = useState<string | null>(null);
+  const restoreAll = async (host: string) => {
+    setRestoringHost(host);
+    try { await onRespawnStopped(host); } finally { setRestoringHost(null); }
+  };
 
   const renderHostView = (H: string) => {
     const hostChats = chats.filter((c) => c.host === H);
@@ -492,6 +502,7 @@ export function ChatSidebar({
       return byRecencyDesc(a, b);
     });
     const stoppedSorted = [...stopped].sort(byRecencyDesc);
+    const restorableCount = stoppedSorted.filter((c) => c.kind === 'tmux' && c.cmd != null).length;
 
     return (
       <>
@@ -547,6 +558,22 @@ export function ChatSidebar({
                   query: q,
                   workingNote: renderSubnote('Click to reconnect to the running session.'),
                   stoppedNote: renderSubnote(<>Respawn starts a <strong className="font-semibold text-foreground">fresh</strong> process under the same name in the same directory — the stopped one cannot be resurrected.</>),
+                  // HOST view only (WARDEN-2250): one click restores every confirmed-dead saved chat of this
+                  // host. N counts only respawnable rows (the same predicate as a row's own respawn button).
+                  stoppedAction: restorableCount > 0 ? (
+                    <div className="px-2.5 pb-1">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="h-6 gap-1 text-[10.5px]"
+                        disabled={restoringHost === H}
+                        onClick={() => void restoreAll(H)}
+                        data-testid="restore-all-stopped"
+                      >
+                        {restoringHost === H ? 'Restoring…' : `Restore all (${restorableCount})`}
+                      </Button>
+                    </div>
+                  ) : undefined,
                 })}
                 {/* The unsaved shells are accounted for here — the ONE place the
                     "where are my shells?" question has an answer. */}

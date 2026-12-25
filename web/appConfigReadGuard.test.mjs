@@ -64,7 +64,7 @@ test('(e) pollIntervalMs is a hook read, not App state or a prop chain', () => {
 test('(f) App.tsx reads notify* prefs at call time in each toast-gating callback', () => {
   assert.ok(!/useNotificationPrefs|prefs\.notify/.test(app), 'App.tsx must not subscribe to notify* prefs');
   assert.ok(/selectNotificationPrefs\(\s*queryClient\.getQueryData<AppConfig>\(appConfigQueryKey\(\)\)/.test(app));
-  for (const name of ['spawnShell', 'respawnChat', 'saveClosedSession', 'performForceKill', 'performKill', 'renameChat', 'handleReplyResult']) {
+  for (const name of ['spawnShell', 'respawnChat', 'respawnStopped', 'saveClosedSession', 'performForceKill', 'performKill', 'renameChat', 'handleReplyResult']) {
     const start = app.indexOf(`const ${name} = useCallback(`);
     assert.ok(start >= 0, `found ${name}`);
     const end = app.indexOf('\n  }, [', start);
