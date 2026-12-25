@@ -1343,7 +1343,7 @@ describe('discoverManual() routes its catalog legs onto the companion channel (W
   // read is one display-message per ACTIVE session.
   const ALIVE_SCRIPT = `for s in sess-a sess-b; do if tmux has-session -t "$s" >/dev/null 2>&1; then printf '1 %s\\n' "$s"; else printf '0 %s\\n' "$s"; fi; done`;
   // WARDEN-2234: the probe now also reads the pane's cwd (literal tab separator).
-  const activityCmdFor = (session) => `tmux display-message -p -t ${session} '#{pane_current_path}\t#{window_activity}'`;
+  const activityCmdFor = (session) => `tmux display-message -p -t ${session} '#{pane_current_path}\t#{window_activity}\t#{@warden_restore_cmd}'`;
   // The companion-or-fail envelope execInContext produces on a dead channel
   // (message rides stderr — the raw run() shape — never an `error` field).
   const CHANNEL_DEAD = {

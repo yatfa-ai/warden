@@ -4,7 +4,7 @@
 // Both share one shape; tmux.js switches between docker-exec and bare tmux by
 // whether `container` is set, and uses `session` for the tmux target.
 import { run, runWithPool, runLocalTmux, shellQuote } from './ssh.js';
-import { loadCatalog, stampCatalogActivity, stampCatalogCwd, mutateCatalog } from './config.js';
+import { loadCatalog, stampCatalogActivity, stampCatalogCwd, stampCatalogRestoreCmd, normalizeRestoreCmd, mutateCatalog } from './config.js';
 import { ROLES, parseContainerName, buildChat, sortChats, windowActivityToMs, parseDisplayProbe, agentTarget, paneTarget } from './chatMeta.js';
 // Re-export for any external consumer; the canonical home is now ./chatMeta.js.
 export { ROLES, parseContainerName, agentTarget };
@@ -14,8 +14,10 @@ const NAME_RE = /^[A-Za-z0-9_.-]+$/;
 // WARDEN-2234: the catalog liveness probe's display-message format — the pane's
 // real cwd and the window's last-output epoch in ONE call. The separator is a
 // LITERAL tab: tmux does not expand `\t` in formats (see the DISCOVER_SCRIPT
-// note above). Parsed by parseDisplayProbe (tolerates the legacy no-tab shape).
-const PROBE_FORMAT = '#{pane_current_path}	#{window_activity}';
+// note above). WARDEN-2236 adds a third field: the user option
+// @warden_restore_cmd (prints empty when unset). Parsed by parseDisplayProbe
+// (tolerates the legacy no-tab and two-field shapes).
+const PROBE_FORMAT = '#{pane_current_path}	#{window_activity}	#{@warden_restore_cmd}';
 const LOCAL = '(local)';
 
 // Sentinel that opens the per-container docker-stats block appended to
@@ -416,6 +418,7 @@ export async function discoverManual(host, entries, cfg, opts = {}, deps = {}) {
   const runWithPoolFn = deps.runWithPool ?? runWithPool;
   const stampFn = deps.stampCatalogActivity ?? stampCatalogActivity;
   const stampCwdFn = deps.stampCatalogCwd ?? stampCatalogCwd;
+  const stampRestoreFn = deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd;
   const sessions = entries.map((e) => e.session).filter((s) => NAME_RE.test(s));
   const activeMap = {};
   // WARDEN-1422 rework: the probe's ANSWER is carried, not just its parse.
@@ -491,7 +494,7 @@ export async function discoverManual(host, entries, cfg, opts = {}, deps = {}) {
               // contract BEFORE stampCatalogActivity (ms-since-epoch; raw
               // seconds would read as ~1970 and its only-when-fresher guard
               // would then reject real updates forever).
-              const { cwd, ts } = parseDisplayProbe(activityRes.stdout);
+              const { cwd, ts, restoreCmd } = parseDisplayProbe(activityRes.stdout);
               if (ts != null) {
                 entry.lastActivity = ts;
                 // Persist while alive so the value survives the chat later going
@@ -504,6 +507,13 @@ export async function discoverManual(host, entries, cfg, opts = {}, deps = {}) {
               if (cwd) {
                 entry.cwd = cwd;
                 await stampCwdFn(host, entry.session, cwd);
+              }
+              // WARDEN-2236: the recorded restore command, stored never run. An
+              // unset/invalid option stamps nothing (blank never clears).
+              const rc = normalizeRestoreCmd(restoreCmd);
+              if (rc) {
+                entry.restoreCmd = rc;
+                await stampRestoreFn(host, entry.session, rc);
               }
             }
           })
@@ -561,6 +571,7 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
         host, container: null, session: e.session,
         project: host === LOCAL ? 'local' : 'manual', role: 'claude', name: e.name || e.session,
         cwd: e.cwd, cmd: e.cmd,
+        ...(e.restoreCmd ? { restoreCmd: e.restoreCmd } : {}),
         active, status: active ? 'running' : 'idle',
         lastActivity: e.lastActivity ?? null,
         ...(e.temporary ? { temporary: true } : {}),
@@ -581,7 +592,7 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
               .then(async activityRes => {
                 if (activityRes.ok) {
                   // ×1000 → ms BEFORE stampCatalogActivity (see discoverManual).
-                  const { cwd, ts } = parseDisplayProbe(activityRes.stdout);
+                  const { cwd, ts, restoreCmd } = parseDisplayProbe(activityRes.stdout);
                   if (ts != null) {
                     obj.lastActivity = ts;
                     // Persist while alive so lastActivity survives the chat going
@@ -592,6 +603,12 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
                   if (cwd) {
                     obj.cwd = cwd;
                     await (deps.stampCatalogCwd ?? stampCatalogCwd)(host, obj.session, cwd);
+                  }
+                  // WARDEN-2236: persist the recorded restore command (never run).
+                  const rc = normalizeRestoreCmd(restoreCmd);
+                  if (rc) {
+                    obj.restoreCmd = rc;
+                    await (deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd)(host, obj.session, rc);
                   }
                 }
               })
@@ -630,6 +647,7 @@ function toCatalogChat(host, entry, active, lastActivity) {
     host, container: null, session: entry.session,
     project: host === LOCAL ? 'local' : 'manual', role: 'claude',
     name: entry.name || entry.session, cwd: entry.cwd, cmd: entry.cmd,
+    ...(entry.restoreCmd ? { restoreCmd: entry.restoreCmd } : {}),
     active,
     status: active == null ? 'unknown' : (active ? 'running' : 'idle'),
     lastActivity: lastActivity ?? entry.lastActivity ?? null,
@@ -714,7 +732,7 @@ export async function discoverHost(host, cfg, deps = {}) {
         .then(async (r) => {
           if (r.ok) {
             // ×1000 → ms BEFORE stampCatalogActivity (see discoverManual).
-            const { cwd, ts } = parseDisplayProbe(r.stdout);
+            const { cwd, ts, restoreCmd } = parseDisplayProbe(r.stdout);
             if (ts != null) {
               o.lastActivity = ts;
               // Persist while alive so lastActivity survives the chat going
@@ -725,6 +743,12 @@ export async function discoverHost(host, cfg, deps = {}) {
             if (cwd) {
               o.cwd = cwd;
               await (deps.stampCatalogCwd ?? stampCatalogCwd)(LOCAL, o.session, cwd);
+            }
+            // WARDEN-2236: persist the recorded restore command (never run).
+            const rc = normalizeRestoreCmd(restoreCmd);
+            if (rc) {
+              o.restoreCmd = rc;
+              await (deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd)(LOCAL, o.session, rc);
             }
           }
         })

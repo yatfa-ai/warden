@@ -21,28 +21,40 @@ const MS = SECS * 1000;
 
 describe('parseDisplayProbe (tab / legacy / blank shapes)', () => {
   it('tab shape: cwd and activity are both read', () => {
-    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}${SECS}\n`), { cwd: '/tmp/x', ts: MS });
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}${SECS}\n`), { cwd: '/tmp/x', ts: MS, restoreCmd: null });
   });
   it('legacy no-tab shape: activity only, cwd null', () => {
-    assert.deepStrictEqual(parseDisplayProbe(`${SECS}\n`), { cwd: null, ts: MS });
+    assert.deepStrictEqual(parseDisplayProbe(`${SECS}\n`), { cwd: null, ts: MS, restoreCmd: null });
   });
   it('blank path: cwd null, activity still parsed', () => {
-    assert.deepStrictEqual(parseDisplayProbe(`${TAB}${SECS}\n`), { cwd: null, ts: MS });
+    assert.deepStrictEqual(parseDisplayProbe(`${TAB}${SECS}\n`), { cwd: null, ts: MS, restoreCmd: null });
   });
   it('garbage activity: ts null, cwd kept', () => {
-    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}oops\n`), { cwd: '/tmp/x', ts: null });
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}oops\n`), { cwd: '/tmp/x', ts: null, restoreCmd: null });
   });
   it('empty / nullish stdout reads nothing', () => {
-    assert.deepStrictEqual(parseDisplayProbe(''), { cwd: null, ts: null });
-    assert.deepStrictEqual(parseDisplayProbe(undefined), { cwd: null, ts: null });
+    assert.deepStrictEqual(parseDisplayProbe(''), { cwd: null, ts: null, restoreCmd: null });
+    assert.deepStrictEqual(parseDisplayProbe(undefined), { cwd: null, ts: null, restoreCmd: null });
   });
   it('a path containing a tab survives (only the LAST tab splits)', () => {
-    assert.deepStrictEqual(parseDisplayProbe(`/tmp/a${TAB}b${TAB}${SECS}`), { cwd: `/tmp/a${TAB}b`, ts: MS });
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/a${TAB}b${TAB}${SECS}`), { cwd: `/tmp/a${TAB}b`, ts: MS, restoreCmd: null });
+  });
+  it('3-field shape reads restoreCmd; an unset option (empty third field) is null', () => {
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}${SECS}${TAB}echo hello\n`), { cwd: '/tmp/x', ts: MS, restoreCmd: 'echo hello' });
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}${SECS}${TAB}\n`), { cwd: '/tmp/x', ts: MS, restoreCmd: null });
+  });
+  it('3-field shape with a tab in the path and an unset option keeps cwd/ts', () => {
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/a${TAB}b${TAB}${SECS}${TAB}\n`), { cwd: `/tmp/a${TAB}b`, ts: MS, restoreCmd: null });
+  });
+  it('a tab or newline inside the restore value is invalid and never corrupts cwd/ts', () => {
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}${SECS}${TAB}a${TAB}b\n`), { cwd: '/tmp/x', ts: MS, restoreCmd: null });
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}${SECS}${TAB}line1\nline2\n`), { cwd: '/tmp/x', ts: MS, restoreCmd: null });
+    assert.deepStrictEqual(parseDisplayProbe(`/tmp/x${TAB}${SECS}${TAB}line1\n\n`), { cwd: '/tmp/x', ts: MS, restoreCmd: null });
   });
 });
 
 describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
-  let stampCatalogCwd, stampCatalogActivity, mutateCatalog;
+  let stampCatalogCwd, stampCatalogActivity, stampCatalogRestoreCmd, mutateCatalog;
   let discoverManual, discoverAll, discoverHost;
   let originalHome, tempHome, catPath;
 
@@ -56,7 +68,7 @@ describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
     process.env.HOME = tempHome;
     fs.mkdirSync(path.join(tempHome, '.yatfa-warden'), { recursive: true });
     catPath = path.join(tempHome, '.yatfa-warden', 'chats.json');
-    ({ stampCatalogCwd, stampCatalogActivity, mutateCatalog } = await import('./config.js'));
+    ({ stampCatalogCwd, stampCatalogActivity, stampCatalogRestoreCmd, mutateCatalog } = await import('./config.js'));
     ({ discoverManual, discoverAll, discoverHost } = await import('./chats.js'));
   });
   after(() => {
@@ -145,7 +157,7 @@ describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
         stampCatalogCwd: async (...a) => { cwds.push(a); },
       });
       assert.strictEqual(calls, 1, 'still ONE display-message per active session');
-      assert.ok(seenCmd.includes(`'#{pane_current_path}${TAB}#{window_activity}'`), 'literal tab in the format, not backslash-t');
+      assert.ok(seenCmd.includes(`'#{pane_current_path}${TAB}#{window_activity}${TAB}#{@warden_restore_cmd}'`), 'literal tab in the format, not backslash-t');
       assert.deepStrictEqual(acts, [['prod', 'sess-a', MS]]);
       assert.deepStrictEqual(cwds, [['prod', 'sess-a', '/tmp/x']]);
       assert.strictEqual(res[0].lastActivity, MS);
@@ -213,7 +225,7 @@ describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
       const tmux = mkTmux(`/tmp/x${TAB}${SECS}\n`);
       const { chats } = await discoverHost(LOCAL, cfg, deps(tmux));
       assert.deepStrictEqual(tmux.calls[0].slice(0, 4), ['display-message', '-p', '-t', 's']);
-      assert.strictEqual(tmux.calls[0][4], `#{pane_current_path}${TAB}#{window_activity}`);
+      assert.strictEqual(tmux.calls[0][4], `#{pane_current_path}${TAB}#{window_activity}${TAB}#{@warden_restore_cmd}`);
       assert.strictEqual(chats[0].cwd, '/tmp/x');
       const saved = readCatalog()[0];
       assert.strictEqual(saved.cwd, '/tmp/x');
@@ -254,6 +266,92 @@ describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
       assert.deepStrictEqual(tmux.calls, []);
       assert.strictEqual(readCatalog()[0].cwd, '/keep');
     });
+  });
+
+  describe('restoreCmd (WARDEN-2236)', () => {
+  const probe = (cmd) => `/tmp/x${TAB}${SECS}${TAB}${cmd}\n`;
+  it('stores a trimmed single-line string; identical is a no-op', async () => {
+    seed([entry('s')]);
+    assert.strictEqual(await stampCatalogRestoreCmd('(local)', 's', '  echo hello  '), true);
+    assert.strictEqual(readCatalog()[0].restoreCmd, 'echo hello');
+    const before = fs.readFileSync(catPath, 'utf8');
+    assert.strictEqual(await stampCatalogRestoreCmd('(local)', 's', 'echo hello'), false);
+    assert.strictEqual(fs.readFileSync(catPath, 'utf8'), before);
+  });
+
+  it('blank, multi-line, tabbed, over-cap and non-string values never store or clear', async () => {
+    seed([entry('s', { restoreCmd: 'keep me' })]);
+    const before = fs.readFileSync(catPath, 'utf8');
+    for (const bad of ['', '   ', 'a\nb', 'a\tb', 'x'.repeat(4097), null, undefined, 42]) {
+      assert.strictEqual(await stampCatalogRestoreCmd('(local)', 's', bad), false);
+    }
+    assert.strictEqual(fs.readFileSync(catPath, 'utf8'), before);
+    assert.strictEqual(await stampCatalogRestoreCmd('(local)', 's', 'x'.repeat(4096)), true);
+  });
+
+  it('a missing entry is a no-op', async () => {
+    seed([entry('known')]);
+    assert.strictEqual(await stampCatalogRestoreCmd('(local)', 'ghost', 'echo'), false);
+  });
+
+  it('discoverHost local: persists restoreCmd, serves it, and an unset option leaves it untouched', async () => {
+    seed([entry('s')]);
+    const mk = (stdout) => async () => ({ ok: true, stdout });
+    const deps = (stdout) => ({ runLocalTmux: mk(stdout), localAliveSessions: async () => ({ ok: true, alive: new Set(['s']) }), discover: async () => ({ ok: true, chats: [] }) });
+    let { chats } = await discoverHost('(local)', {}, deps(probe('echo hello')));
+    assert.strictEqual(chats[0].restoreCmd, 'echo hello');
+    assert.strictEqual(readCatalog()[0].restoreCmd, 'echo hello');
+    await discoverHost('(local)', {}, deps(probe('')));
+    assert.strictEqual(readCatalog()[0].restoreCmd, 'echo hello');
+    ({ chats } = await discoverHost('(local)', {}, deps(probe(''))));
+    assert.strictEqual(chats[0].restoreCmd, 'echo hello', 'API shape carries the persisted value');
+    await discoverHost('(local)', {}, deps(`/tmp/x${TAB}${SECS}${TAB}a${TAB}b\n`));
+    await discoverHost('(local)', {}, deps(`/tmp/x${TAB}${SECS}${TAB}a\nb\n`));
+    assert.strictEqual(readCatalog()[0].restoreCmd, 'echo hello');
+    assert.strictEqual(readCatalog()[0].cwd, '/tmp/x', 'cwd still stamped');
+    assert.strictEqual(readCatalog()[0].lastActivity, MS);
+  });
+
+  it('discoverHost local: a chat with no option gets no restoreCmd key', async () => {
+    seed([entry('s')]);
+    await discoverHost('(local)', {}, { runLocalTmux: async () => ({ ok: true, stdout: probe('') }), localAliveSessions: async () => ({ ok: true, alive: new Set(['s']) }), discover: async () => ({ ok: true, chats: [] }) });
+    assert.ok(!('restoreCmd' in readCatalog()[0]));
+  });
+
+  it('discoverAll (non-lean): persists restoreCmd and returns it', async () => {
+    seed([entry('s')]);
+    const { chats } = await discoverAll([], {}, {}, {
+      runLocalTmux: async () => ({ ok: true, stdout: probe('echo hi') }),
+      localAliveSessions: async () => ({ ok: true, alive: new Set(['s']) }),
+      discover: async () => ({ ok: true, chats: [] }),
+      loadCatalog: async () => readCatalog(),
+    });
+    assert.strictEqual(chats[0].restoreCmd, 'echo hi');
+    assert.strictEqual(readCatalog()[0].restoreCmd, 'echo hi');
+  });
+
+  it('discoverManual (remote): probe carries the third field and stamps restoreCmd', async () => {
+    const stamps = [];
+    let seen = '';
+    const entries = [{ host: 'prod', session: 'sess-a', name: 'A', cmd: 'claude' }];
+    const res = await discoverManual('prod', entries, {}, {}, {
+      runWithPool: async () => ({ ok: true, stdout: '1 sess-a\n' }),
+      run: async (_h, cmd) => { seen = cmd; return { ok: true, stdout: probe('echo remote') }; },
+      stampCatalogActivity: async () => {},
+      stampCatalogCwd: async () => {},
+      stampCatalogRestoreCmd: async (...a) => { stamps.push(a); },
+    });
+    assert.ok(seen.includes(`'#{pane_current_path}${TAB}#{window_activity}${TAB}#{@warden_restore_cmd}'`));
+    assert.deepStrictEqual(stamps, [['prod', 'sess-a', 'echo remote']]);
+    assert.strictEqual(res[0].restoreCmd, 'echo remote');
+    const none = await discoverManual('prod', entries.map((e) => ({ ...e })), {}, {}, {
+      runWithPool: async () => ({ ok: true, stdout: '1 sess-a\n' }),
+      run: async () => ({ ok: true, stdout: probe('') }),
+      stampCatalogActivity: async () => {}, stampCatalogCwd: async () => {},
+      stampCatalogRestoreCmd: async () => { throw new Error('blank must not stamp'); },
+    });
+    assert.ok(!('restoreCmd' in none[0]));
+  });
   });
 
   describe('privacy fence', () => {
