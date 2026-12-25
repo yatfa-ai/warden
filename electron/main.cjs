@@ -1,6 +1,6 @@
 // Yatfa Warden — Electron main process (CommonJS).
 // Spawns the backend server (ESM) as a child process, then opens a window.
-const { app, BrowserWindow, dialog, screen, ipcMain, Tray, Menu, shell, powerMonitor } = require('electron');
+const { app, BrowserWindow, dialog, screen, ipcMain, Tray, Menu, shell, powerMonitor, safeStorage } = require('electron');
 const { fork, execSync } = require('child_process');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -31,6 +31,7 @@ const {
 // temp names + a per-target generation gate so the last-REQUESTED snapshot is
 // always what lands.
 const { createAtomicFileWriter } = require('./atomic-persist.cjs');
+const yatfaCipher = require('./yatfa-cipher.cjs');
 const { classifyNavigation } = require('./external-nav.cjs');
 // Telemetry SOURCE layer (WARDEN-463) — turns main-process failure/freeze
 // signals into consent-gated base-tier events routed to `record()`. Off by
@@ -139,6 +140,8 @@ const PORT = parseInt(process.env.WARDEN_PORT || '7421', 10);
 const HOST = '127.0.0.1';
 
 let serverProcess = null;
+// WARDEN-2252 — { available, backend } of the OS keychain, set once after the fork.
+let yatfaCipherState = { available: false, backend: 'none' };
 let win = null;
 // Close-to-tray (WARDEN-330): when ON, closing the window hides it to a tray
 // icon instead of quitting, so the backend (and renderer-side desktop alerts)
@@ -193,6 +196,10 @@ function sendSuspendToServer(msg) {
     }
   } catch { /* never the host's problem */ }
 }
+
+// Generic name for the same guarded fork send (the helper above predates
+// non-suspend traffic; WARDEN-2252's cipher messages ride it too).
+const sendToServer = sendSuspendToServer;
 
 // Start the main-process loop monitor. Post-ready (dynamic ESM import of the
 // shared src/ modules — the same move main already makes for the telemetry
@@ -1726,6 +1733,15 @@ app.whenReady().then(async () => {
       openAt: snap.openFrom,
     });
   } catch { /* best effort — the child degrades to ceiling-only discrimination */ }
+  // WARDEN-2252 — the OS-keychain cipher for the yatfa credential store. The
+  // server child cannot reach safeStorage, so push whether a REAL keychain is
+  // available once (Node buffers fork IPC until the child listens) and answer
+  // its encrypt/decrypt requests in the message handler below. Nothing is
+  // logged: requests carry the token.
+  try {
+    yatfaCipherState = yatfaCipher.describeCipher({ safeStorage, platform: process.platform });
+    sendToServer({ type: yatfaCipher.STATUS_TYPE, available: yatfaCipherState.available });
+  } catch { /* best effort — the child stays cipher-unavailable (file fallback) */ }
   serverProcess.stdout.on('data', (d) => console.log(`[server] ${d.toString().trim()}`));
   serverProcess.stderr.on('data', (d) => console.error(`[server] ${d.toString().trim()}`));
   serverProcess.on('exit', (code) => {
@@ -1738,6 +1754,14 @@ app.whenReady().then(async () => {
   // source/pipeline so a consent/endpoint toggle starts/stops capture
   // immediately — the success criterion that a runtime change needs no restart.
   serverProcess.on('message', (msg) => {
+    // WARDEN-2252 — keychain cipher request from the server child.
+    if (msg && msg.type === yatfaCipher.REQUEST_TYPE) {
+      sendToServer(yatfaCipher.handleCipherRequest(
+        { safeStorage, available: yatfaCipherState.available },
+        msg,
+      ));
+      return;
+    }
     // WARDEN-1258 — the server child's file-exists probe metrics window. The
     // server aggregates (counts / ok-fail / latency histograms, aggregates
     // only — never a path or hostname) and forwards the closed window here,

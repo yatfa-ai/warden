@@ -7,6 +7,8 @@
 //
 // THE CIPHER SEAM. `cipher` is injected and shaped like Electron's safeStorage:
 //   { isAvailable(): boolean, encrypt(text): Buffer, decrypt(buf): string }
+// `encrypt`/`decrypt` may also return a Promise (the real cipher is main-process
+// safeStorage reached over fork IPC, src/yatfaCipherBridge.js); both are awaited.
 // A missing cipher, or one whose `isAvailable()` is false, selects the 0600
 // file fallback. IMPORTANT FOR THE WIRING SLICE: on Linux
 // `safeStorage.isEncryptionAvailable()` can be true while the backend is
@@ -110,7 +112,7 @@ export function createYatfaCredentialStore({ file, cipher, now = () => Date.now(
       let secret = token;
       if (cipherUsable(cipher)) {
         try {
-          secret = Buffer.from(cipher.encrypt(token)).toString('base64');
+          secret = Buffer.from(await cipher.encrypt(token)).toString('base64');
           storage = 'keychain';
         } catch {
           // Encryption failed at runtime: fall back to the 0600 file rather than lose the credential.
@@ -142,7 +144,7 @@ export function createYatfaCredentialStore({ file, cipher, now = () => Date.now(
       if (rec.storage === 'keychain') {
         if (!cipherUsable(cipher)) return { ok: false, reason: 'unreadable' };
         try {
-          token = cipher.decrypt(Buffer.from(rec.secret, 'base64'));
+          token = await cipher.decrypt(Buffer.from(rec.secret, 'base64'));
         } catch {
           return { ok: false, reason: 'unreadable' };
         }
