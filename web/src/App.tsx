@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { streamApi } from '@/lib/stream';
 import { postJson, fetchBounded, pollerFetchOptions } from '@/lib/api';
+import { summarizeRestoreStopped } from '@/lib/restoreStopped';
 import { mergeRecentlyClosed, type RecentlyClosedEntry } from '@/lib/storage';
 import { mergeHostList } from '@/lib/hostList';
 import { useWatchCatchup } from '@/lib/useWatchCatchup';
@@ -983,6 +984,38 @@ function App() {
     if (readNotificationPrefs().notifyChatOps) toast.success('Session respawned — a fresh process under the same name');
   }, [discoverHost, bumpReconnectToken, readNotificationPrefs]);
 
+  // "Restore all" on a host's stopped group (WARDEN-2250, roadmap WARDEN-2231):
+  // one POST recreates every confirmed-dead saved chat of the host (the server
+  // probes each first and never touches a running or unreachable one). Then ONE
+  // discover refresh, and a reconnect bump for each restored chat so an OPEN pane
+  // that sat in session_dead re-attaches — same key respawnChat bumps (`key||id`).
+  const restoringStoppedRef = useRef(false);
+  const respawnStopped = useCallback(async (host: string) => {
+    if (restoringStoppedRef.current) return;
+    restoringStoppedRef.current = true;
+    try {
+      const result = await postJson('/api/respawn-stopped', { host });
+      if (!result.ok) {
+        if (readNotificationPrefs().notifyErrors) toast.error(result.error || 'Failed to restore stopped chats');
+        return;
+      }
+      const summary = summarizeRestoreStopped(result.data);
+      void discoverHost(host).catch(() => {});
+      for (const id of summary.restored) {
+        const chat = chatsRef.current.find((c) => c.id === id);
+        bumpReconnectToken(chat ? (chat.key || chat.id) : id);
+      }
+      const { variant, message } = summary.toast;
+      if (variant === 'success') {
+        if (readNotificationPrefs().notifyChatOps) toast.success(message);
+      } else if (readNotificationPrefs().notifyErrors) {
+        if (variant === 'warning') toast.warning(message); else toast.error(message);
+      }
+    } finally {
+      restoringStoppedRef.current = false;
+    }
+  }, [discoverHost, bumpReconnectToken, readNotificationPrefs]);
+
   // Save a closed TEMPORARY session from the recently-closed flyout (WARDEN-1422):
   // promote it to persistent — it moves into its host's saved list, and its
   // accident-insurance entry leaves the list (it is no longer a closed temp).
@@ -1340,6 +1373,7 @@ function App() {
               onSaveSession={saveClosedSession}
               onReopenClosed={reopenClosed}
               onRespawn={respawnChat}
+              onRespawnStopped={respawnStopped}
               onKill={requestKill}
               onRename={renameChat}
               onRefresh={refresh}
