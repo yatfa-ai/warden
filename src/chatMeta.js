@@ -102,11 +102,46 @@ export function windowActivityToMs(stdout) {
 // blank path yields cwd null; unparseable activity yields ts null. A path that
 // itself contains a tab stays intact because only the last tab splits.
 export function parseDisplayProbe(stdout) {
+  // Strip exactly ONE trailing newline (the one display-message -p appends): a
+  // value that itself ends in a newline must stay visibly multi-line (WARDEN-2236).
   const raw = String(stdout == null ? '' : stdout).replace(/\r?\n$/, '');
-  const i = raw.lastIndexOf('\t');
-  if (i < 0) return { cwd: null, ts: windowActivityToMs(raw) };
-  const cwd = raw.slice(0, i).trim();
-  return { cwd: cwd || null, ts: windowActivityToMs(raw.slice(i + 1)) };
+  // A newline anywhere else can only come from the user-set restore option
+  // (display-message prints one record). Parse the first line for cwd/ts and
+  // treat the restore command as invalid, so it can never corrupt them.
+  const nl = raw.indexOf('\n');
+  const multiline = nl >= 0;
+  const line = multiline ? raw.slice(0, nl).replace(/\r$/, '') : raw;
+  const f = line.split('\t');
+  const n = f.length;
+  const DIGITS = /^\d+$/;
+  if (n === 1) return { cwd: null, ts: windowActivityToMs(f[0]), restoreCmd: null };
+  if (n === 2) {
+    const cwd = f[0].trim();
+    return { cwd: cwd || null, ts: windowActivityToMs(f[1]), restoreCmd: null };
+  }
+  // WARDEN-2236: 3-field shape `path<TAB>activity<TAB>restoreCmd` (activity is
+  // always pure digits, which is what tells it apart from a legacy path that
+  // itself contains a tab).
+  if (DIGITS.test(f[1])) {
+    const cwd = f[0].trim();
+    // Any extra tab means the restore value contained a tab: invalid, stamp
+    // nothing — cwd/ts above are unaffected.
+    const cmd = n === 3 && !multiline ? (f[2] || null) : null;
+    return { cwd: cwd || null, ts: windowActivityToMs(f[1]), restoreCmd: cmd };
+  }
+  // Legacy two-field output whose path contains a tab (last tab splits).
+  if (n === 3) {
+    const cwd = f.slice(0, 2).join('\t').trim();
+    return { cwd: cwd || null, ts: windowActivityToMs(f[2]), restoreCmd: null };
+  }
+  // 4+ fields with a non-numeric second field: a tab inside the path with the
+  // 3-field shape (`a<TAB>b<TAB>secs<TAB>`), recognisable only by an empty
+  // trailing restore field. Anything else is ambiguous: read nothing.
+  if (f[n - 1] === '' && DIGITS.test(f[n - 2])) {
+    const cwd = f.slice(0, n - 2).join('\t').trim();
+    return { cwd: cwd || null, ts: windowActivityToMs(f[n - 2]), restoreCmd: null };
+  }
+  return { cwd: null, ts: null, restoreCmd: null };
 }
 
 // Shared discovery ordering: active chats first, then by key. Both discovery

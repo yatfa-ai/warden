@@ -167,6 +167,32 @@ export async function stampCatalogCwd(host, session, cwd) {
   }));
 }
 
+// WARDEN-2236: remember the restore command the process inside a chat recorded
+// with `tmux set-option @warden_restore_cmd '<cmd>'`. Warden only STORES the
+// string (never runs it). Only a non-blank, single-line string within
+// RESTORE_CMD_MAX chars is stored (trimmed); anything else, a missing entry or
+// an identical value returns false. A blank NEVER clears: after a tmux server
+// restart a respawned shell has no option yet, and clearing there would erase
+// the command a later restore prompt needs (explicit clearing is a later slice).
+export const RESTORE_CMD_MAX = 4096;
+export function normalizeRestoreCmd(restoreCmd) {
+  if (typeof restoreCmd !== 'string') return null;
+  const next = restoreCmd.trim();
+  if (!next || next.length > RESTORE_CMD_MAX || /[\r\n\t]/.test(next)) return null;
+  return next;
+}
+export async function stampCatalogRestoreCmd(host, session, restoreCmd) {
+  const next = normalizeRestoreCmd(restoreCmd);
+  if (!next) return false;
+  return !!(await mutateCatalog((catalog) => {
+    const entry = catalog.find((c) => sameCatalogEntry(c, host, session));
+    if (!entry) return undefined;
+    if (entry.restoreCmd === next) return undefined;
+    entry.restoreCmd = next;
+    return catalog;
+  }));
+}
+
 // Parse ~/.ssh/config Host aliases (best-effort, no dep). Used for completion /
 // validation — discovery only scans cfg.hosts. Async (WARDEN-831): served on the
 // GET /api/ssh-hosts request path, so the read yields the event loop.
