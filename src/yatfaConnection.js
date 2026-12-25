@@ -1,0 +1,366 @@
+// Yatfa connection manager (WARDEN-2248) — joins the protocol client
+// (src/yatfaClient.js) and the credential store (src/yatfaCredentialStore.js)
+// into one object that can run the whole connection end to end: begin ->
+// (person approves in the browser) -> saved, check, cancel, disconnect. Contract
+// WARDEN-2237. Nothing in the app calls it yet: no routes, no UI, no switch.
+//
+// One in-memory state per manager; the STORE is the truth about whether a
+// credential exists, memory only remembers an attempt in flight and the last
+// outcome, so a restarted Warden reports `connected` from the store alone.
+//
+// DECISIONS worth knowing:
+//   * `begin()` while a credential is stored is refused with `already_connected`
+//     (disconnect first) — it never silently replaces a working credential.
+//   * `begin()` while an attempt is pending aborts that attempt (its poll loop
+//     stops, nothing is saved from it) and starts the new one.
+//   * `status()`, `check()`, `disconnect()` and `credential()` are async because
+//     the store is.
+//   * A poll that ends in declined / expired / already used / invalid / access
+//     ended leaves state `disconnected` with a plain `lastOutcome`; transport
+//     problems and a failed save leave `failed`. Never polls again after a
+//     non-202 answer (the client guarantees it, approval is single use).
+//
+// CREDENTIAL RULES: the token appears only in what `credential()` returns and
+// what `store.save` receives. `status()`, `lastOutcome`, `log` calls and every
+// returned error carry neither the token nor the device secret; storage
+// failures are reduced to a fixed sentence, never the underlying error text.
+
+import os from 'node:os';
+
+import * as realClient from './yatfaClient.js';
+import { noopLog } from './retry.js';
+
+const MSG = {
+  declined: 'The connection request was declined in yatfa.',
+  expired: 'The connection request expired — start again.',
+  alreadyUsed: 'That connection request was already used — start again.',
+  invalid: "yatfa didn't recognize that connection request — start again.",
+  disconnected: 'This computer was disconnected from yatfa — connect again.',
+  saveFailed: 'Warden could not save the connection on this computer, so it is not connected. Try again.',
+  alreadyConnected: 'This computer is already connected to yatfa. Disconnect first to connect again.',
+  removeRemotely: "Disconnected here. Also remove this computer in yatfa's Integrations tab.",
+  disconnectedHere: 'Disconnected from yatfa.',
+  unreadable: 'The saved yatfa connection could not be read. Disconnect and connect again.',
+  noCredential: 'This computer is not connected to yatfa.',
+  superseded: 'A newer connection attempt replaced this one.',
+};
+
+function defaultComputerName(max) {
+  return [...String(os.hostname() ?? '').trim()].slice(0, max).join('');
+}
+
+function outcome(kind, message, extra = {}) {
+  return { kind, message, ...extra };
+}
+
+export function createYatfaConnection({
+  store,
+  client = realClient,
+  computerName,
+  log = noopLog,
+  now = () => Date.now(),
+  clientOptions = {},
+} = {}) {
+  if (!store || typeof store.load !== 'function') {
+    throw new TypeError('createYatfaConnection: `store` is required');
+  }
+  const emit = typeof log === 'function' ? log : noopLog;
+  const name = computerName ?? defaultComputerName(client.COMPUTER_NAME_MAX ?? realClient.COMPUTER_NAME_MAX);
+
+  // Options handed to every client call. `now` is shared so a fake clock moves
+  // the poll deadline too.
+  const copts = (extra = {}) => ({ now, log: emit, ...clientOptions, ...extra });
+
+  const mem = {
+    state: 'disconnected', // disconnected | awaiting_approval | connected | access_ended | failed
+    pending: null, // { origin, userCode, approvalUrl, expiresAt }
+    lastOutcome: null,
+  };
+  let seq = 0; // bumped by every begin/cancel/disconnect; stale attempts drop their result
+  let controller = null;
+  let background = Promise.resolve();
+  let saving = null; // promise while an approved token is being written
+
+  function abortPending() {
+    seq += 1;
+    if (controller) controller.abort();
+    controller = null;
+  }
+
+  async function safeDescribe() {
+    try {
+      return await store.describe();
+    } catch {
+      return { connected: false, storage: 'none', origin: null, name: null };
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // begin
+  // ---------------------------------------------------------------------
+  async function begin(address) {
+    const norm = client.normalizeBaseUrl(address);
+    if (!norm.ok) return { ok: false, error: 'invalid_address', message: norm.message };
+
+    if (mem.state !== 'awaiting_approval') {
+      const d = await safeDescribe();
+      if (d.connected) return { ok: false, error: 'already_connected', message: MSG.alreadyConnected };
+    }
+    if (mem.state === 'connected') return { ok: false, error: 'already_connected', message: MSG.alreadyConnected };
+
+    abortPending();
+    const mine = seq;
+    const ctl = new AbortController();
+    controller = ctl;
+    mem.state = 'awaiting_approval';
+    mem.pending = null;
+    mem.lastOutcome = null;
+
+    const started = await client.startConnect(norm.origin, name, copts({ signal: ctl.signal }));
+    if (mine !== seq) return { ok: false, error: 'superseded', message: MSG.superseded };
+    if (started.status !== 'started') {
+      controller = null;
+      mem.state = started.status === 'cancelled' ? 'disconnected' : 'failed';
+      mem.pending = null;
+      mem.lastOutcome = outcome(started.status, started.message ?? 'Could not start the connection.');
+      return { ok: false, error: started.status, message: mem.lastOutcome.message };
+    }
+
+    const expiresAt = now() + started.expiresIn * 1000;
+    mem.pending = { origin: norm.origin, userCode: started.userCode, approvalUrl: started.approvalUrl, expiresAt };
+    emit({ event: 'yatfa_connection_awaiting_approval' });
+
+    const deviceSecret = started.deviceSecret;
+    background = client
+      .awaitApproval(norm.origin, deviceSecret, copts({
+        signal: ctl.signal,
+        expiresIn: started.expiresIn,
+        interval: started.interval,
+      }))
+      .then((result) => settle(mine, ctl, norm.origin, result))
+      .catch(() => {
+        if (mine !== seq) return;
+        controller = null;
+        mem.state = 'failed';
+        mem.pending = null;
+        mem.lastOutcome = outcome('unexpected', 'Something went wrong while waiting for approval.');
+      });
+
+    return { ok: true, state: 'awaiting_approval', userCode: started.userCode, approvalUrl: started.approvalUrl, expiresAt };
+  }
+
+  async function settle(mine, ctl, origin, result) {
+    if (mine !== seq) return; // superseded or cancelled: drop it, save nothing
+    if (result.status === 'approved') {
+      saving = (async () => {
+        let saved;
+        try {
+          saved = await store.save({
+            origin,
+            token: result.token,
+            connectionId: result.connectionId,
+            name: result.name,
+          });
+        } catch {
+          saved = { ok: false };
+        }
+        if (controller === ctl) controller = null;
+        mem.pending = null;
+        if (saved && saved.ok) {
+          mem.state = 'connected';
+          mem.lastOutcome = null;
+          emit({ event: 'yatfa_connection_connected' });
+        } else {
+          mem.state = 'failed';
+          mem.lastOutcome = outcome('save_failed', MSG.saveFailed);
+          emit({ event: 'yatfa_connection_save_failed' });
+        }
+      })();
+      try { await saving; } finally { saving = null; }
+      return;
+    }
+
+    controller = null;
+    mem.pending = null;
+    switch (result.status) {
+      case 'declined':
+        mem.state = 'disconnected';
+        mem.lastOutcome = outcome('declined', MSG.declined);
+        break;
+      case 'expired':
+        mem.state = 'disconnected';
+        mem.lastOutcome = outcome('expired', MSG.expired);
+        break;
+      case 'already_used':
+        mem.state = 'disconnected';
+        mem.lastOutcome = outcome('already_used', MSG.alreadyUsed);
+        break;
+      case 'invalid':
+        mem.state = 'disconnected';
+        mem.lastOutcome = outcome('invalid', MSG.invalid);
+        break;
+      case 'access_ended':
+        mem.state = 'disconnected';
+        mem.lastOutcome = outcome('access_ended', result.message, { reason: result.reason ?? null });
+        break;
+      case 'cancelled':
+        mem.state = 'disconnected';
+        mem.lastOutcome = outcome('cancelled', 'Connecting was cancelled.');
+        break;
+      default: // network, refused_redirect, invalid_origin, unexpected
+        mem.state = 'failed';
+        mem.lastOutcome = outcome(result.status, result.message ?? 'Could not finish connecting to yatfa.');
+    }
+    emit({ event: 'yatfa_connection_attempt_ended', outcome: mem.lastOutcome.kind });
+  }
+
+  // ---------------------------------------------------------------------
+  // cancel
+  // ---------------------------------------------------------------------
+  async function cancel() {
+    if (saving) {
+      // The person approved and the token is being written: let that finish
+      // rather than leave a credential behind a "cancelled" answer.
+      await saving.catch(() => {});
+      return { ok: false, ...(await status()) };
+    }
+    if (mem.state !== 'awaiting_approval') return { ok: true, ...(await status()) };
+    abortPending();
+    mem.state = 'disconnected';
+    mem.pending = null;
+    mem.lastOutcome = outcome('cancelled', 'Connecting was cancelled.');
+    return { ok: true, ...(await status()) };
+  }
+
+  // ---------------------------------------------------------------------
+  // status
+  // ---------------------------------------------------------------------
+  async function status() {
+    if (mem.state === 'awaiting_approval' && mem.pending) {
+      return {
+        state: 'awaiting_approval',
+        origin: mem.pending.origin,
+        name: null,
+        storage: 'none',
+        userCode: mem.pending.userCode,
+        approvalUrl: mem.pending.approvalUrl,
+        expiresAt: mem.pending.expiresAt,
+        ...(mem.lastOutcome ? { lastOutcome: mem.lastOutcome } : {}),
+      };
+    }
+    const d = await safeDescribe();
+    let state = mem.state === 'awaiting_approval' ? 'disconnected' : mem.state;
+    if (d.connected) {
+      state = mem.state === 'access_ended' ? 'access_ended' : 'connected';
+    } else {
+      if (state === 'connected' || state === 'access_ended') state = 'disconnected';
+      if (state === 'disconnected') {
+        // A record that exists but cannot be read is not "no connection".
+        let l;
+        try { l = await store.load(); } catch { l = { ok: false, reason: 'unreadable' }; }
+        if (!l.ok && l.reason === 'unreadable') state = 'unreadable';
+      }
+    }
+    const out = {
+      state,
+      origin: d.connected ? d.origin : null,
+      name: d.connected ? d.name ?? null : null,
+      storage: d.storage ?? 'none',
+    };
+    if (state === 'unreadable') out.lastOutcome = outcome('unreadable', MSG.unreadable);
+    else if (mem.lastOutcome) out.lastOutcome = mem.lastOutcome;
+    return out;
+  }
+
+  // ---------------------------------------------------------------------
+  // check
+  // ---------------------------------------------------------------------
+  async function check() {
+    let l;
+    try { l = await store.load(); } catch { l = { ok: false, reason: 'unreadable' }; }
+    if (!l.ok) {
+      if (l.reason === 'unreadable') return { ok: false, state: 'unreadable', message: MSG.unreadable };
+      return { ok: false, state: 'disconnected', message: MSG.noCredential };
+    }
+
+    const r = await client.checkSession(l.origin, l.token, copts());
+    switch (r.status) {
+      case 'connected': {
+        const fresh = r.connection?.name ?? null;
+        if (fresh && fresh !== l.name) {
+          try {
+            await store.save({ origin: l.origin, token: l.token, connectionId: l.connectionId, name: fresh });
+          } catch {
+            /* the connection is fine; a stale display name is not worth failing over */
+          }
+        }
+        mem.state = 'connected';
+        mem.lastOutcome = null;
+        return { ok: true, state: 'connected', origin: l.origin, name: fresh ?? l.name ?? null, userName: r.user?.name ?? null };
+      }
+      case 'forget': {
+        try { await store.clear(); } catch { /* reported by status() as still present */ }
+        mem.state = 'disconnected';
+        mem.lastOutcome = outcome('disconnected', MSG.disconnected, { reason: r.reason ?? null });
+        emit({ event: 'yatfa_connection_forgotten' });
+        return { ok: false, state: 'disconnected', message: MSG.disconnected };
+      }
+      case 'access_ended': {
+        mem.state = 'access_ended';
+        mem.lastOutcome = outcome('access_ended', r.message, { reason: r.reason ?? null });
+        return { ok: false, state: 'access_ended', reason: r.reason ?? null, message: r.message };
+      }
+      case 'unreachable':
+        return { ok: false, state: (await status()).state, unreachable: true, message: 'Could not reach yatfa right now. The saved connection was kept.' };
+      default:
+        // refused_redirect / invalid_origin / unexpected: nothing proves the
+        // credential is bad, so nothing changes.
+        return { ok: false, state: (await status()).state, unreachable: false, message: r.message ?? 'yatfa answered in a way Warden did not expect.' };
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // disconnect
+  // ---------------------------------------------------------------------
+  async function disconnect() {
+    abortPending();
+    if (saving) await saving.catch(() => {});
+    let l;
+    try { l = await store.load(); } catch { l = { ok: false, reason: 'unreadable' }; }
+    const hadCredential = l.ok || l.reason === 'unreadable';
+
+    let remoteRevoked = false;
+    if (l.ok) {
+      const r = await client.disconnect(l.origin, l.token, copts());
+      remoteRevoked = r.status === 'disconnected';
+    }
+
+    let cleared = true;
+    try { await store.clear(); } catch { cleared = false; }
+
+    mem.state = cleared ? 'disconnected' : mem.state;
+    mem.pending = null;
+    mem.lastOutcome = hadCredential
+      ? outcome('disconnected', remoteRevoked ? MSG.disconnectedHere : MSG.removeRemotely)
+      : null;
+    emit({ event: 'yatfa_connection_disconnected', remoteRevoked, cleared });
+    return { remoteRevoked, hadCredential, cleared };
+  }
+
+  // ---------------------------------------------------------------------
+  // credential — for in-process callers only; never put this on an HTTP route.
+  // ---------------------------------------------------------------------
+  async function credential() {
+    let l;
+    try { l = await store.load(); } catch { return null; }
+    return l.ok ? { origin: l.origin, token: l.token } : null;
+  }
+
+  // Resolves when the background poll loop of the current attempt has finished
+  // (it never rejects). Lets callers and tests await an outcome without polling.
+  function idle() {
+    return background;
+  }
+
+  return { begin, cancel, status, check, disconnect, credential, idle };
+}
