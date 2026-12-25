@@ -425,6 +425,149 @@ describe('POST /api/respawn', () => {
   });
 });
 
+describe('POST /api/respawn-stopped (WARDEN-2246)', () => {
+  const entry = (session, extra = {}) => ({ kind: 'tmux', host: LOCAL, session, name: session, cwd: '/tmp', cmd: 'bash', ...extra });
+  const spawned = () => callsOf('new-session').map((a) => a[a.indexOf('-s') + 1]);
+
+  // A second router with an injected probeSession, to drive transport failures
+  // the shim cannot produce. Returns { post, close }.
+  async function withProbe(probe) {
+    const app = express();
+    app.use(express.json());
+    app.use(createSessionRouter({
+      cfg, local: LOCAL, resolve, preflightTmux, probeSession: probe,
+      save: async () => {}, afterSave: () => {}, afterSaveDeps: {},
+    }));
+    let srv;
+    await new Promise((r) => { srv = app.listen(0, '127.0.0.1', r); });
+    const url = `http://127.0.0.1:${srv.address().port}/api/respawn-stopped`;
+    return {
+      post: async (body) => {
+        const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+        return { status: res.status, body: await res.json() };
+      },
+      close: () => new Promise((r) => srv.close(r)),
+    };
+  }
+
+  it('restores only the confirmed-dead entries: live, temporary, cmd-less and non-tmux ones are untouched', async () => {
+    await saveCatalog([
+      entry('dead-cwd', { cmd: '', cwd: '/tmp' }),
+      entry('dead-restore', { cmd: '', restoreCmd: 'echo hi' }),
+      entry('dead-cmd', { cmd: 'mytool --x' }),
+      entry('live'),
+      entry('temp', { temporary: true }),
+      entry('nocmd', { cmd: undefined }),
+      { kind: 'yatfa', host: LOCAL, session: 'agent', cmd: 'x' },
+    ]);
+    markAlive('live');
+    const r = await post('/api/respawn-stopped', { host: LOCAL });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, {
+      ok: true,
+      restored: [`${LOCAL}:dead-cwd`, `${LOCAL}:dead-restore`, `${LOCAL}:dead-cmd`],
+      skipped: [{ id: `${LOCAL}:live`, reason: 'running' }],
+      failed: [],
+    });
+    assert.deepEqual(spawned(), ['dead-cwd', 'dead-restore', 'dead-cmd']);
+    // The live session was never killed (kill-session runs unconditionally in
+    // respawnChat, so a batch that skipped the probe would hit it).
+    assert.equal(isAlive('live'), true);
+    assert.ok(!callsOf('kill-session').some((a) => a.includes('live')));
+    // cwd rides new-session; the restoreCmd chat boots into the prompt argv.
+    const ns = callsOf('new-session');
+    assert.deepEqual(ns[0], ['new-session', '-d', '-s', 'dead-cwd', '-x', '120', '-y', '32', '-c', '/tmp']);
+    const argv = buildRestorePromptArgv('echo hi');
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes(
+      ['new-session', '-d', '-s', 'dead-restore', '-x', '120', '-y', '32', '-c', '/tmp', ...argv].map((a) => `${a}\x1f`).join('')));
+  });
+
+  it('with no host in the body it covers every host; with a host it covers only that host', async () => {
+    await saveCatalog([entry('a'), entry('b', { host: REMOTE })]);
+    // The remote chat reads live, so no ssh-backed spawn is ever attempted.
+    const probe = async (chat) => (chat.host === REMOTE
+      ? { ok: true, code: 0, stdout: '', stderr: '' }
+      : { ok: false, code: 1, stdout: '', stderr: "can't find session" });
+    const srv = await withProbe(probe);
+    try {
+      const only = await srv.post({ host: LOCAL });
+      assert.deepEqual(only.body.restored, [`${LOCAL}:a`]);
+      const none = await srv.post({ host: 'nobody@nowhere' });
+      assert.deepEqual(none.body, { ok: true, restored: [], skipped: [], failed: [] });
+      const all = await srv.post({});
+      assert.deepEqual(all.body.restored, [`${LOCAL}:a`]);
+      assert.deepEqual(all.body.skipped, [{ id: `${REMOTE}:b`, reason: 'running' }]);
+      const remoteOnly = await srv.post({ host: REMOTE });
+      assert.deepEqual(remoteOnly.body, { ok: true, restored: [], skipped: [{ id: `${REMOTE}:b`, reason: 'running' }], failed: [] });
+    } finally { await srv.close(); }
+  });
+
+  it('probe safety: an unreachable host is probed once, nothing on it is killed or spawned, every chat is skipped: unreachable', async () => {
+    await saveCatalog([entry('x1', { host: REMOTE }), entry('x2', { host: REMOTE }), entry('x3', { host: REMOTE }), entry('l1')]);
+    const probed = [];
+    const probe = async (chat) => {
+      probed.push(chat.id);
+      if (chat.host === REMOTE) return { ok: false, code: -1, stdout: '', stderr: 'ssh: connect to host other.example port 22: Connection timed out' };
+      return { ok: false, code: 1, stdout: '', stderr: "can't find session" };
+    };
+    const srv = await withProbe(probe);
+    try {
+      const r = await srv.post({});
+      assert.deepEqual(r.body, {
+        ok: true,
+        restored: [`${LOCAL}:l1`],
+        skipped: ['x1', 'x2', 'x3'].map((s) => ({ id: `${REMOTE}:${s}`, reason: 'unreachable' })),
+        failed: [],
+      });
+      assert.equal(probed.filter((id) => id.startsWith(REMOTE)).length, 1);
+      assert.deepEqual(spawned(), ['l1']);
+      assert.deepEqual(callsOf('kill-session').map((a) => a[a.indexOf('-t') + 1]), ['l1']);
+      assert.deepEqual(preflightCalls, [LOCAL]);
+    } finally { await srv.close(); }
+  });
+
+  it('a probe that throws is treated as unreachable, never as dead', async () => {
+    await saveCatalog([entry('t1')]);
+    const srv = await withProbe(async () => { throw new Error('boom'); });
+    try {
+      const r = await srv.post({});
+      assert.deepEqual(r.body.skipped, [{ id: `${LOCAL}:t1`, reason: 'unreachable' }]);
+      assert.deepEqual(r.body.restored, []);
+      assert.deepEqual(calls().filter((a) => a[0] !== 'has-session'), []);
+    } finally { await srv.close(); }
+  });
+
+  it('failure isolation: a chat whose cmd fails to start lands in failed and the rest are still restored', async () => {
+    await saveCatalog([entry('ok1'), entry('bad', { cmd: 'mytool' }), entry('ok2')]);
+    // The shim's new-session "dies" only for the second spawn.
+    const origLog = fs.readFileSync(logFile, 'utf8');
+    assert.equal(origLog, '');
+    let n = 0;
+    const probe = async () => {
+      n += 1;
+      if (n === 2) fs.writeFileSync(newDiesFile, '');
+      else fs.rmSync(newDiesFile, { force: true });
+      return { ok: false, code: 1, stdout: '', stderr: "can't find session" };
+    };
+    const srv = await withProbe(probe);
+    try {
+      const r = await srv.post({ host: LOCAL });
+      assert.deepEqual(r.body.restored, [`${LOCAL}:ok1`, `${LOCAL}:ok2`]);
+      assert.equal(r.body.failed.length, 1);
+      assert.equal(r.body.failed[0].id, `${LOCAL}:bad`);
+      assert.match(r.body.failed[0].error, /failed to start/);
+    } finally { await srv.close(); }
+  });
+
+  it('a preflight error fails that chat only (reported in failed), without spawning it', async () => {
+    await saveCatalog([entry('p1')]);
+    preflightError = 'tmux is not installed on remote';
+    const r = await post('/api/respawn-stopped', {});
+    assert.deepEqual(r.body.failed, [{ id: `${LOCAL}:p1`, error: 'tmux is not installed on remote' }]);
+    assert.deepEqual(spawned(), []);
+  });
+});
+
 describe('POST /api/resume', () => {
   it('400s "invalid session id" for ids outside [\\w-]+ (including empty) and runs no tmux', async () => {
     for (const id of ['', 'a b', 'a;b', 'a.b', '../x']) {

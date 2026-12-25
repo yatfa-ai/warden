@@ -1,6 +1,7 @@
 import express from 'express';
 import { loadCatalog, mutateCatalog, sameCatalogEntry, normalizeRestoreCmd } from './config.js';
-import { hasSession, spawn as spawnTmux, kill as killTmux } from './tmux.js';
+import { hasSession, spawn as spawnTmux, kill as killTmux, probeSession } from './tmux.js';
+import { classifyProbe } from './sessionRecovery.js';
 import { splitCmd, detectClaude, validateHost } from './ssh.js';
 import { isNativeLocal } from './winsession.js';
 import { buildRestorePromptArgv } from './restorePrompt.js';
@@ -8,7 +9,7 @@ import { appendEvent } from './activity.js';
 import { uninstallCompanion, recordCompanionUninstall } from './companion.js';
 
 // Session lifecycle routes (/api/rename, /api/save-session, /api/spawn, /api/resume,
-// /api/kill, /api/session-kill, /api/respawn, /api/companion/uninstall) and their
+// /api/kill, /api/session-kill, /api/respawn, /api/respawn-stopped, /api/companion/uninstall) and their
 // helpers (resolveClaudeCmd, buildAndSpawn, appendEventSafe, NAME_RE), extracted
 // verbatim from server.js (WARDEN-1868). Injected: the live `cfg` object (mutated
 // in place), `local` (server.js's LOCAL const, aliased back inside the factory so
@@ -18,7 +19,7 @@ import { uninstallCompanion, recordCompanionUninstall } from './companion.js';
 // shared `afterSaveDeps` object — the same five afterSave dependencies the config
 // router mounts with (WARDEN-1810's shape); /api/companion/uninstall's persist
 // passes them through unchanged (WARDEN-1475).
-export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, afterSave, afterSaveDeps }) {
+export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, afterSave, afterSaveDeps, probeSession: probe = probeSession }) {
   const router = express.Router();
 
   // The moved bodies below read `LOCAL` verbatim; alias the injected dep so they
@@ -271,19 +272,22 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
   // first (a dead session is a no-op for kill-session), then spawns under the SAME
   // session name so the existing pane/tab re-attaches by id. Does NOT touch the
   // catalog — the entry already carries the right cmd/cwd/host/session.
-  router.post('/api/respawn', async (req, res) => {
-    const r = await resolve(String(req.body?.id || ''));
-    if (r.error) return res.status(404).json(r);
-    const chat = r.chat;
+  // The recovery sequence shared by /api/respawn and /api/respawn-stopped
+  // (WARDEN-2246): the body that used to follow `resolve` inline, extracted
+  // verbatim. Returns `{ ok: true }` or `{ status, error }` — the caller owns the
+  // HTTP response, so the single route answers exactly as before. NOTE it kills
+  // any existing session under the name first; a batch caller MUST have proven
+  // the session dead before calling it.
+  async function respawnChat(chat) {
     // WARDEN-1422: an EMPTY stored cmd is a valid command — the host's own login
     // shell (the plain-shell spawn, WARDEN-223) — and exactly what a stopped
     // saved shell must respawn with. Only a chat with NO cmd at all (yatfa/
     // legacy rows) is unrespawnable.
     if (chat.kind !== 'tmux' || chat.cmd === undefined || chat.cmd === null) {
-      return res.status(400).json({ error: 'this chat has no command to re-spawn (only spawned tmux chats can be re-spawned)' });
+      return { status: 400, error: 'this chat has no command to re-spawn (only spawned tmux chats can be re-spawned)' };
     }
     const err = await preflightTmux(chat.host);
-    if (err) return res.status(400).json({ error: err });
+    if (err) return { status: 400, error: err };
     // Clear any dead/stale session under this name before recreating it.
     try { await killTmux(chat, cfg); } catch { /* a dead session may not exist */ }
     // Resolve a bare `claude` cmd to its full path on the host — claude is often in
@@ -293,7 +297,7 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
     // catalog stores the RAW user-typed cmd, so resolution must happen here at
     // respawn time. Mirrors buildAndSpawn / /api/resume (both resolve before spawn).
     const resolved = await resolveClaudeCmd(chat.host, chat.cmd);
-    if (resolved.error) return res.status(400).json({ error: resolved.error });
+    if (resolved.error) return { status: 400, error: resolved.error };
     const spawnChat = { host: chat.host, session: chat.session, cwd: chat.cwd || '', cmd: resolved.cmd };
     // WARDEN-2242: a plain-shell chat (cmd '') that carries a restoreCmd boots
     // into a "Run <restoreCmd>? [y/N]" prompt — restore asks, never silently
@@ -303,14 +307,70 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
       ? normalizeRestoreCmd(chat.restoreCmd) : null;
     if (restoreCmd) spawnChat.argv = buildRestorePromptArgv(restoreCmd);
     try { await spawnTmux(spawnChat); }
-    catch (e) { return res.status(500).json({ error: e.message }); }
+    catch (e) { return { status: 500, error: e.message }; }
     // `new-session -d` returns ok even when the inner command fails to start, so
     // verify the session actually came up — mirroring /api/spawn's check.
     if (!(await hasSession(spawnChat, cfg))) {
       const bin = splitCmd(resolved.cmd)[0] || 'the command';
-      return res.status(500).json({ error: `\`${bin}\` failed to start on ${chat.host} — the session died immediately. Is it installed and on PATH there?` });
+      return { status: 500, error: `\`${bin}\` failed to start on ${chat.host} — the session died immediately. Is it installed and on PATH there?` };
     }
+    return { ok: true };
+  }
+
+  router.post('/api/respawn', async (req, res) => {
+    const r = await resolve(String(req.body?.id || ''));
+    if (r.error) return res.status(404).json(r);
+    const out = await respawnChat(r.chat);
+    if (!out.ok) return res.status(out.status).json({ error: out.error });
     res.json({ ok: true });
+  });
+
+  // Restore every confirmed-dead saved tmux chat of a host in one action
+  // (WARDEN-2246, roadmap WARDEN-2231). Body { host? } — all hosts when omitted.
+  // respawnChat kills unconditionally, so each entry is PROBED first and only a
+  // `session_dead` verdict (the host answered, tmux says the session is absent)
+  // is ever respawned: a live session is `running`, an undeliverable probe is
+  // `unreachable` — and the first unreachable verdict skips the rest of that host
+  // without further probes (one probe timeout per dead host). Skipped outright:
+  // `temporary` shells (gone-when-stopped by design, WARDEN-1422), entries with
+  // no cmd (yatfa/legacy rows; '' is a valid plain shell and is kept) and
+  // non-tmux kinds. Sequential; one chat failing never aborts the rest.
+  // restoreCmd chats take the WARDEN-2242 prompt path inside respawnChat — this
+  // endpoint never answers the [y/N] prompt.
+  router.post('/api/respawn-stopped', async (req, res) => {
+    const host = req.body?.host == null ? '' : String(req.body.host).trim();
+    let catalog;
+    try { catalog = await loadCatalog(); }
+    catch (e) { return res.status(500).json({ error: e.message }); }
+    const restored = [];
+    const skipped = [];
+    const failed = [];
+    const unreachableHosts = new Set();
+    for (const e of catalog) {
+      if (host && e.host !== host) continue;
+      if (e.kind !== 'tmux' || e.temporary || e.cmd === undefined || e.cmd === null) continue;
+      const id = `${e.host}:${e.session}`;
+      if (unreachableHosts.has(e.host)) { skipped.push({ id, reason: 'unreachable' }); continue; }
+      const chat = {
+        id, key: e.session, kind: 'tmux', host: e.host, container: null, session: e.session,
+        name: e.name || e.session, cwd: e.cwd, cmd: e.cmd,
+        ...(e.restoreCmd ? { restoreCmd: e.restoreCmd } : {}),
+      };
+      let verdict;
+      try { verdict = classifyProbe(await probe(chat, cfg)); }
+      catch { verdict = 'host_unreachable'; }
+      if (verdict === null) { skipped.push({ id, reason: 'running' }); continue; }
+      if (verdict !== 'session_dead') {
+        unreachableHosts.add(e.host);
+        skipped.push({ id, reason: 'unreachable' });
+        continue;
+      }
+      let out;
+      try { out = await respawnChat(chat); }
+      catch (err) { out = { error: err.message }; }
+      if (out.ok) restored.push(id); else failed.push({ id, error: out.error });
+    }
+    res.json({ ok: true, restored, skipped, failed });
   });
 
   // Remove warden's auto-bootstrapped companion binary from a remote host on
