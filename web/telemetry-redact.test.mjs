@@ -139,6 +139,18 @@ test('known-format secrets (OpenAI/Stripe/Slack/Google/JWT) are scrubbed directl
   assert.doesNotMatch(jwtScrubbed, /SflKxwRJSMeKKF2QT4f/);
 });
 
+test('yatfa wdn_ connection credential is scrubbed (lowercase-only body has no generic-rule coverage)', () => {
+  const WDN = 'wdn_' + 'abcdefghijklmnopqrstuvwxyzabcdef';
+  assert.equal(scrubString(WDN), '[REDACTED:secret]');
+  const sentence = scrubString(`request failed with token ${WDN} for the server`);
+  assert.doesNotMatch(sentence, /wdn_/);
+  assert.doesNotMatch(sentence, /abcdefghijklmnop/);
+  const nested = JSON.stringify(redact({ meta: { detail: WDN, list: [`Bearer-less ${WDN}`] } }, { consent: NAMES_OFF }));
+  assert.doesNotMatch(nested, /wdn_/);
+  assert.doesNotMatch(nested, /abcdefghijklmnop/);
+  assert.match(nested, /REDACTED:secret/);
+});
+
 test('labeled secrets (password= / api_key:) are scrubbed directly', () => {
   assert.equal(scrubString('password=hunter2'), 'password=[REDACTED:secret]');
   assert.equal(scrubString('api_key: abc123def456'), 'api_key=[REDACTED:secret]');

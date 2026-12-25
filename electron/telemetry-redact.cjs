@@ -182,6 +182,7 @@ function scrubString(value, preserveSourceFilenames) {
   out = out.replace(/\bsk_(?:live|test)_[A-Za-z0-9]{16,}/g, '[REDACTED:secret]'); // Stripe
   out = out.replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}/g, '[REDACTED:secret]'); // Slack
   out = out.replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, '[REDACTED:secret]'); // Google API key
+  out = out.replace(/\bwdn_[A-Za-z0-9_-]{16,}/g, '[REDACTED:secret]'); // Yatfa connection credential (WARDEN-2244)
   out = out.replace(
     /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT (three base64url segments)
     '[REDACTED:secret]',
