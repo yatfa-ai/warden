@@ -10,6 +10,7 @@ import { isFeatureOn } from './experimental.js';
 //   POST /api/yatfa/cancel       -> manager.cancel()
 //   POST /api/yatfa/check        -> manager.check()
 //   GET  /api/yatfa/agents       -> manager.agents()   (WARDEN-2262)
+//   GET  /api/yatfa/agents/stream -> SSE push of manager.follow()   (WARDEN-2270)
 //   POST /api/yatfa/disconnect   -> manager.disconnect()
 //
 // GATE: every route answers a uniform 404 `{ error: 'feature_off' }` while the
@@ -29,7 +30,9 @@ const BEGIN_STATUS = {
   too_many_requests: 429,
 };
 
-export function createYatfaRouter({ cfg, manager }) {
+export const STREAM_HEARTBEAT_MS = 15_000;
+
+export function createYatfaRouter({ cfg, manager, heartbeatMs = STREAM_HEARTBEAT_MS }) {
   const router = express.Router();
 
   router.use('/api/yatfa', (_req, res, next) => {
@@ -72,6 +75,43 @@ export function createYatfaRouter({ cfg, manager }) {
   router.get('/api/yatfa/agents', handle(async (_req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(await manager.agents());
+  }));
+
+  // SSE: one `event:`/`data:` JSON frame per manager event (`agents`, `state`,
+  // a terminal `ended`), a `:` comment heartbeat between them. The browser never
+  // sees the credential — the manager keeps it; only its events arrive here.
+  router.get('/api/yatfa/agents/stream', handle(async (req, res) => {
+    res.status(200);
+    res.set({
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders();
+    res.write(':\n\n');
+
+    let closed = false;
+    let unsubscribe = null;
+    const heartbeat = setInterval(() => { if (!closed) res.write(':\n\n'); }, heartbeatMs);
+    heartbeat.unref?.();
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      if (unsubscribe) unsubscribe();
+    };
+    res.on('close', cleanup);
+
+    const sub = manager.follow((event) => {
+      if (closed) return;
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      if (event.type === 'ended') {
+        cleanup();
+        res.end();
+      }
+    });
+    if (closed) sub(); else unsubscribe = sub;
   }));
 
   router.post('/api/yatfa/disconnect', handle(async (_req, res) => {
