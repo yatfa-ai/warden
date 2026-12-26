@@ -1,0 +1,192 @@
+// yatfa agents, client side (WARDEN-2274): the pure half of the sidebar's
+// read-only "yatfa" section. No React, no imports — the reducer and the grouping
+// are unit-tested directly (web/yatfaAgents.test.mjs).
+//
+// The frames are those of GET /api/yatfa/agents/stream (src/yatfaRoutes.js): the
+// server writes `event: <type>` + `data: <JSON of the whole event>`, and the JSON
+// carries `type`, so every field is read from the PARSED payload, never from the
+// SSE event name.
+//
+//   agents -> { type, version, projects: [{ id, name, prefix, agents: [...] }] }
+//   state  -> { type, state }          the live-feed connection state
+//   ended  -> { type, state, message } terminal; the server closes after it
+//
+// A frame that is not one of those, or whose JSON does not parse, is IGNORED and
+// never thrown: a stream glitch must not take the sidebar down.
+
+export interface YatfaAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly role: string | null;
+  readonly projectId: string | null;
+  readonly projectName: string | null;
+  readonly running: boolean;
+  readonly waitingForPerson: boolean;
+}
+
+export interface YatfaProject {
+  readonly id: string;
+  readonly name: string;
+  readonly agents: readonly YatfaAgent[];
+}
+
+/** Why the feed ended: `access_ended` keeps the credential, `disconnected` is a forget. */
+export interface YatfaEnded {
+  readonly state: string;
+  readonly message: string | null;
+}
+
+export interface YatfaAgentsState {
+  readonly projects: readonly YatfaProject[];
+  /** The `version` of the list currently held; null until the first `agents` frame. */
+  readonly version: string | null;
+  /** The live feed's own state (`connecting` | `live` | `reconnecting` | `ended`), null before any. */
+  readonly connection: string | null;
+  /** Set by a terminal `ended` frame; null while the feed is open. */
+  readonly ended: YatfaEnded | null;
+}
+
+export const INITIAL_YATFA_AGENTS: YatfaAgentsState = Object.freeze({
+  projects: [],
+  version: null,
+  connection: null,
+  ended: null,
+});
+
+/** The `ended.state` that means "the account may not use Warden right now". */
+export const ACCESS_ENDED = 'access_ended';
+
+/** Plain words for the `access_ended` line — never the server text, which may name the account. */
+export const ACCESS_ENDED_LINE = 'Access to your yatfa agents ended';
+
+/** The group agents with no project land in. */
+export const OTHER_PROJECT_NAME = 'Other';
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+function toAgent(raw: unknown): YatfaAgent | null {
+  if (!isRecord(raw)) return null;
+  const id = str(raw.id);
+  const name = str(raw.name);
+  if (id === null || name === null) return null;
+  return {
+    id,
+    name,
+    role: str(raw.role),
+    projectId: str(raw.project_id),
+    projectName: str(raw.project_name),
+    running: raw.running === true,
+    waitingForPerson: raw.waiting_for_person === true,
+  };
+}
+
+function toProject(raw: unknown): YatfaProject | null {
+  if (!isRecord(raw)) return null;
+  const id = str(raw.id);
+  if (id === null) return null;
+  const agents = Array.isArray(raw.agents) ? raw.agents.map(toAgent).filter((a): a is YatfaAgent => a !== null) : [];
+  return { id, name: typeof raw.name === 'string' ? raw.name : '', agents };
+}
+
+function parseFrame(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return isRecord(raw) ? raw : null;
+}
+
+/**
+ * Fold ONE stream frame (the `data:` JSON text, or an already-parsed object) into
+ * the state. `agents` REPLACES the list; `state` records the connection state;
+ * `ended` is terminal. Anything else — an unknown type, malformed JSON, a list
+ * without a version — returns the SAME state object.
+ */
+export function applyYatfaFrame(state: YatfaAgentsState, raw: unknown): YatfaAgentsState {
+  const frame = parseFrame(raw);
+  if (!frame) return state;
+  switch (frame.type) {
+    case 'agents': {
+      const version = str(frame.version);
+      if (version === null || !Array.isArray(frame.projects)) return state;
+      const projects = frame.projects.map(toProject).filter((p): p is YatfaProject => p !== null);
+      return { ...state, projects, version };
+    }
+    case 'state': {
+      const connection = str(frame.state);
+      return connection === null ? state : { ...state, connection };
+    }
+    case 'ended': {
+      const endedState = str(frame.state) ?? 'ended';
+      const ended: YatfaEnded = { state: endedState, message: str(frame.message) };
+      // A forgotten connection has nothing to show; access_ended keeps the list
+      // but the section renders its one line instead of it.
+      const projects = endedState === 'disconnected' ? [] : state.projects;
+      return { ...state, projects, version: endedState === 'disconnected' ? null : state.version, connection: 'ended', ended };
+    }
+    default:
+      return state;
+  }
+}
+
+/** Has the account lost access? The sidebar shows one line then, not rows. */
+export function isAccessEnded(state: YatfaAgentsState): boolean {
+  return state.ended?.state === ACCESS_ENDED;
+}
+
+export interface YatfaAgentView {
+  readonly id: string;
+  readonly name: string;
+  /** null when the agent has no role — render nothing, never "null". */
+  readonly role: string | null;
+  readonly running: boolean;
+  readonly waitingForPerson: boolean;
+}
+
+export interface YatfaProjectGroup {
+  /** null for the "Other" group. */
+  readonly id: string | null;
+  readonly name: string;
+  readonly agents: readonly YatfaAgentView[];
+}
+
+const cmp = (a: string, b: string): number => {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
+};
+
+/**
+ * Project groups for the sidebar: A→Z by name then id, agents A→Z by name then id.
+ * An agent with neither a project id nor a project name goes to a trailing
+ * "Other" group — it is never dropped. An empty project is kept (count 0).
+ */
+export function groupYatfaProjects(projects: readonly YatfaProject[]): YatfaProjectGroup[] {
+  const groups = new Map<string, { id: string; name: string; agents: YatfaAgentView[] }>();
+  const other: YatfaAgentView[] = [];
+  const view = (a: YatfaAgent): YatfaAgentView => ({ id: a.id, name: a.name, role: a.role, running: a.running, waitingForPerson: a.waitingForPerson });
+  for (const p of projects) {
+    const touch = (id: string, name: string) => {
+      let g = groups.get(id);
+      if (!g) { g = { id, name, agents: [] }; groups.set(id, g); }
+      else if (g.name === '' && name !== '') g.name = name;
+      return g;
+    };
+    if (p.agents.length === 0) touch(p.id, p.name);
+    for (const a of p.agents) {
+      if (a.projectId === null && a.projectName === null) { other.push(view(a)); continue; }
+      touch(a.projectId ?? p.id, p.name !== '' ? p.name : a.projectName ?? '').agents.push(view(a));
+    }
+  }
+  const byName = (a: YatfaAgentView, b: YatfaAgentView) => cmp(a.name, b.name) || cmp(a.id, b.id);
+  const out: YatfaProjectGroup[] = [...groups.values()]
+    .map((g) => ({ id: g.id, name: g.name !== '' ? g.name : g.id, agents: [...g.agents].sort(byName) }))
+    .sort((a, b) => cmp(a.name, b.name) || cmp(a.id ?? '', b.id ?? ''));
+  if (other.length > 0) out.push({ id: null, name: OTHER_PROJECT_NAME, agents: [...other].sort(byName) });
+  return out;
+}

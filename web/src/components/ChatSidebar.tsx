@@ -46,6 +46,7 @@ import { useGitStatus, useInvalidateGitStatus } from '@/lib/gitStatusHooks';
 import { fetchBounded, readListBody, readListResponse } from '@/lib/api';
 import { SpawnControl } from './sidebar/SpawnControl';
 import { HostsSection } from './sidebar/HostsSection';
+import { YatfaAgentsSection } from './sidebar/YatfaAgentsSection';
 import { RecentlyClosedFlyout } from './sidebar/RecentlyClosedFlyout';
 import { SavedSessionRow, SavedRowSkeleton, splitSaved, byRecencyDesc } from './sidebar/SavedSessionRows';
 
@@ -168,7 +169,7 @@ export function ChatSidebar({
   // persisted open-collection id) is never touched, so switching a feature back
   // on returns it as it was. Every saved session stays reachable regardless: a
   // collection is a filtered VIEW over the same sessions the host views list.
-  const { collections: collectionsOn, notes: notesOn, gitClient: gitClientOn } = useFeatures();
+  const { collections: collectionsOn, notes: notesOn, gitClient: gitClientOn, yatfaAgents: yatfaAgentsOn } = useFeatures();
   const storedCollectionId = useSidebarCollectionId();
   const sidebarCollectionId = collectionsOn ? storedCollectionId : null;
   const setSidebarCollectionId = useSetSidebarCollectionId();
@@ -667,6 +668,8 @@ export function ChatSidebar({
             onEnterHost={enterHost}
             onDiscoverHost={(h) => { void onDiscoverHost(h); }}
           />
+          {/* WARDEN-2274: read-only yatfa agents by project — mounted (and its stream opened) only while the switch is on */}
+          {yatfaAgentsOn && <YatfaAgentsSection />}
           {collectionsOn && (
             <>
               <div className="mx-2 mt-2.5 border-t border-border/50" />
