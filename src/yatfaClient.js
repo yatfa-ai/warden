@@ -2,7 +2,7 @@
 // Yatfa connection contract v1 (knowledge article WARDEN-2237, sections 3, 4,
 // 4.1-4.3 and 5): ask to connect, poll for approval, check the credential, and
 // disconnect, plus a read of the agent list (WARDEN-2262). Nothing else: no
-// storage, no UI, no live feed, no pane. A Warden
+// storage, no UI, no pane (the live feed is src/yatfaFeed.js). A Warden
 // that never calls into this module behaves byte-identically to before it existed.
 //
 // PURE and injectable, the same shape as src/telemetry-send.js: `fetchImpl`,
@@ -442,7 +442,7 @@ function str(value) {
 
 // One agent, defensively. Returns null (drop) when it lacks a string id / name.
 // Unknown `role` strings are kept as-is; `unknown` liveness is NOT `gone`.
-function normalizeAgent(raw) {
+export function normalizeAgent(raw) {
   const a = plainObject(raw);
   if (!a || typeof a.id !== 'string' || a.id === '' || typeof a.name !== 'string' || a.name === '') return null;
   const hostRaw = plainObject(a.host);
@@ -461,11 +461,21 @@ function normalizeAgent(raw) {
   };
 }
 
-function normalizeProject(raw) {
+export function normalizeProject(raw) {
   const p = plainObject(raw);
   if (!p || typeof p.id !== 'string' || p.id === '') return null;
   const agents = Array.isArray(p.agents) ? p.agents.map(normalizeAgent).filter(Boolean) : [];
   return { id: p.id, name: str(p.name) ?? '', prefix: str(p.prefix), agents };
+}
+
+// The agent-list body shared by the REST read (6.1) and the live feed's `agents`
+// frame (6.2): `{ version, projects }`, or null when it is not that shape. Unknown
+// fields are dropped; a project or agent without an id is dropped, not fatal.
+export function normalizeAgentsBody(json) {
+  if (!json || typeof json.version !== 'string' || json.version === '' || !Array.isArray(json.projects)) {
+    return null;
+  }
+  return { version: json.version, projects: json.projects.map(normalizeProject).filter(Boolean) };
 }
 
 // Read the person's agent list (contract 6.1). `opts.etag` is the `version` of the
@@ -488,14 +498,9 @@ export async function fetchAgents(origin, token, opts = {}) {
   const { status, json } = r;
   if (status === 304 && etag) return { status: 'not_modified' };
   if (status === 200) {
-    if (!json || typeof json.version !== 'string' || json.version === '' || !Array.isArray(json.projects)) {
-      return unexpected(status);
-    }
-    return {
-      status: 'agents',
-      version: json.version,
-      projects: json.projects.map(normalizeProject).filter(Boolean),
-    };
+    const body = normalizeAgentsBody(json);
+    if (!body) return unexpected(status);
+    return { status: 'agents', ...body };
   }
   if (status === 401 && (json?.error === 'invalid_token' || json?.error === 'disconnected')) {
     return { status: 'forget', reason: json.error };
