@@ -13,6 +13,13 @@
 # Required repo secrets:
 #   none beyond the auto-provided GITHUB_TOKEN (builds are unsigned)
 #
+# Partial releases: a platform that fails to build (e.g. a macOS runner that is
+# never acquired under capacity pressure) must not block the other platforms.
+# `release` runs whenever `bump` succeeded and publishes whatever was built; its
+# last step then fails the run, loudly, naming the missing platforms. Recover
+# with "Re-run failed jobs" on that same run: it rebuilds only the failed
+# platform and re-uploads with --clobber, WITHOUT bumping the version again.
+#
 # NOTE: builds are currently unsigned (no code-signing certs / notarization
 # creds). macOS/Windows users will see an "unidentified developer" warning.
 name: Release (Bump Version & Publish Executables)
@@ -110,6 +117,8 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [bump, build]
+    # Not the default "all needs succeeded": publish partial results too.
+    if: ${{ !cancelled() && needs.bump.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       # gh release create/view shell out to git to resolve the repo, so the
@@ -134,6 +143,19 @@ jobs:
             -exec cp {} staging/ \;
           echo "Staged assets:"
           ls -la staging
+          if [ -z "$(ls -A staging)" ]; then
+            echo "::error::No platform produced any artifact; nothing to publish"
+            exit 1
+          fi
+
+      - name: Detect missing platforms
+        id: platforms
+        run: |
+          missing=""
+          ls staging/*.dmg      >/dev/null 2>&1 || missing="$missing macOS"
+          ls staging/*.exe      >/dev/null 2>&1 || missing="$missing Windows"
+          ls staging/*.AppImage >/dev/null 2>&1 || missing="$missing Linux"
+          echo "missing=${missing# }" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         env:
@@ -162,6 +184,21 @@ jobs:
             echo '```'
             gh release view "${{ needs.bump.outputs.tag }}" --json assets --jq '.assets[] | "\(.name)\t\(.size) bytes"' 2>/dev/null || true
             echo '```'
+            if [ -n "$MISSING" ]; then
+              echo "**Missing platforms: ${MISSING}** — use _Re-run failed jobs_ on this run to attach them."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MISSING: ${{ steps.platforms.outputs.missing }}
+
+      # Keep the run red while a platform is missing, but only AFTER the
+      # release is out. Re-running failed jobs then re-runs this job too.
+      - name: Fail if a platform is missing
+        if: ${{ steps.platforms.outputs.missing != '' }}
+        env:
+          MISSING: ${{ steps.platforms.outputs.missing }}
+          TAG: ${{ needs.bump.outputs.tag }}
+        run: |
+          echo "::error::${TAG} published WITHOUT: ${MISSING}. Re-run failed jobs to attach."
+          exit 1
