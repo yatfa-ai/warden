@@ -29,6 +29,22 @@
 //               server_error (+ reason, version, projects). `ok` answers the
 //               two-project fixture (one project with no agents) with an ETag of
 //               the version, and 304 when If-None-Match carries that version.
+//   cable:      the Action Cable endpoint (contract 6.2), `GET /cable` upgraded to a
+//               WebSocket with subprotocol actioncable-v1-json. outcome: ok |
+//               unauthorized (accepts, then sends the `disconnect` unauthorized
+//               frame) | handshake_401 | handshake_403 (refused before the upgrade) |
+//               redirect (302 on the handshake) | server_error (503) | hang.
+//               Options: version, projects (the `agents` frame body, default the
+//               two-project fixture), pingMs (default 3000; 0 = never ping).
+//               A bearer other than STAND_IN_TOKEN is always `unauthorized`.
+//               After `welcome` the stand-in answers `subscribe` for
+//               WardenAgentsChannel with `confirm_subscription` + an `agents`
+//               frame, and a `snapshot` message with another `agents` frame.
+//               Live controls: si.cablePush({version, projects}), si.cableAccessEnded(reason)
+//               (access_ended message, then `disconnect` reconnect:false + close),
+//               si.cableDrop() (kills every cable socket without a word).
+//               si.cableRaw(text) sends a raw frame (malformed / unknown kinds).
+//               si.cableLedger records each welcome / subscribe / snapshot.
 // `redirect` answers 302 to `${redirectTo}${path}` (the "other origin"): point
 // `si.redirectTo` at a second stand-in's origin.
 //
@@ -36,6 +52,7 @@
 // arrives, exactly as the contract says, whatever the script.
 
 import http from 'node:http';
+import { WebSocketServer } from 'ws';
 
 export const STAND_IN_TOKEN = `wdn_${'a1b2c3d4'.repeat(8)}`;
 export const STAND_IN_DEVICE_SECRET = 'f'.repeat(64);
@@ -93,6 +110,7 @@ function defaultScript() {
     session: { outcome: 'ok' },
     disconnect: { outcome: 'ok' },
     agents: { outcome: 'ok' },
+    cable: { outcome: 'ok' },
   };
 }
 
@@ -102,8 +120,11 @@ export async function startYatfaStandIn() {
     script: defaultScript(),
     pollCount: 0,
     redirectTo: null,
+    cableLedger: [],
   };
   const sockets = new Set();
+  const cableClients = new Set(); // { ws, subscribed, pinger }
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: (protocols) => (protocols.has('actioncable-v1-json') ? 'actioncable-v1-json' : false) });
 
   function sendJson(res, status, body, extraHeaders = {}) {
     const payload = body === undefined ? '' : JSON.stringify(body);
@@ -249,6 +270,99 @@ export async function startYatfaStandIn() {
     socket.on('close', () => sockets.delete(socket));
   });
 
+  // ---- Action Cable (contract 6.2) -----------------------------------------
+  const CABLE_IDENTIFIER = JSON.stringify({ channel: 'WardenAgentsChannel' });
+
+  function cableSend(client, payload) {
+    if (client.ws.readyState === 1) client.ws.send(JSON.stringify(payload));
+  }
+
+  function agentsFrame(body = {}) {
+    const s = state.script.cable;
+    return {
+      identifier: CABLE_IDENTIFIER,
+      message: {
+        type: 'agents',
+        version: body.version ?? s.version ?? STAND_IN_AGENTS_VERSION,
+        projects: body.projects ?? s.projects ?? standInAgentsFixture(),
+      },
+    };
+  }
+
+  function cableDisconnect(client, reason, reconnect) {
+    cableSend(client, { type: 'disconnect', reason, reconnect });
+    client.ws.close();
+  }
+
+  function onCableConnection(ws, req) {
+    const s = state.script.cable;
+    const client = { ws, subscribed: false, pinger: null };
+    cableClients.add(client);
+    ws.on('close', () => { clearInterval(client.pinger); cableClients.delete(client); });
+    ws.on('error', () => {});
+
+    const authorized = req.headers.authorization === `Bearer ${STAND_IN_TOKEN}`;
+    if (!authorized || s.outcome === 'unauthorized') {
+      return cableDisconnect(client, 'unauthorized', false);
+    }
+    cableSend(client, { type: 'welcome' });
+    state.cableLedger.push({ event: 'welcome' });
+    const pingMs = s.pingMs ?? 3000;
+    if (pingMs > 0) {
+      client.pinger = setInterval(() => cableSend(client, { type: 'ping', message: Math.floor(Date.now() / 1000) }), pingMs);
+      client.pinger.unref?.();
+    }
+    ws.on('message', (data) => {
+      let msg;
+      try { msg = JSON.parse(data.toString('utf8')); } catch { return; }
+      if (msg?.identifier !== CABLE_IDENTIFIER) return;
+      if (msg.command === 'subscribe') {
+        client.subscribed = true;
+        state.cableLedger.push({ event: 'subscribe', identifier: msg.identifier });
+        cableSend(client, { type: 'confirm_subscription', identifier: CABLE_IDENTIFIER });
+        cableSend(client, agentsFrame());
+      } else if (msg.command === 'message' && client.subscribed) {
+        let action = null;
+        try { action = JSON.parse(msg.data)?.action; } catch { /* ignore */ }
+        if (action === 'snapshot') {
+          state.cableLedger.push({ event: 'snapshot' });
+          cableSend(client, agentsFrame());
+        }
+      }
+    });
+  }
+
+  server.on('upgrade', (req, socket, head) => {
+    const path = new URL(req.url, 'http://stand-in.invalid').pathname;
+    state.ledger.push({
+      method: req.method,
+      path,
+      authorization: req.headers.authorization ?? null,
+      body: null,
+      upgrade: true,
+    });
+    if (path !== '/cable') {
+      socket.write('HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+      return socket.destroy();
+    }
+    const s = state.script.cable;
+    const refuse = (line, extra = '') => {
+      socket.write(`HTTP/1.1 ${line}\r\n${extra}connection: close\r\ncontent-length: 0\r\n\r\n`);
+      socket.destroy();
+    };
+    switch (s.outcome) {
+      case 'redirect':
+        if (!state.redirectTo) return refuse('500 Internal Server Error');
+        return refuse('302 Found', `location: ${state.redirectTo}${path}\r\n`);
+      case 'handshake_401': return refuse('401 Unauthorized');
+      case 'handshake_403': return refuse('403 Forbidden');
+      case 'server_error': return refuse('503 Service Unavailable');
+      case 'hang': return undefined;
+      default:
+        return wss.handleUpgrade(req, socket, head, (ws) => onCableConnection(ws, req));
+    }
+  });
+
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -270,11 +384,34 @@ export async function startYatfaStandIn() {
     get redirectTo() { return state.redirectTo; },
     set redirectTo(value) { state.redirectTo = value; },
     get pollCount() { return state.pollCount; },
+    cableLedger: state.cableLedger,
+    get cableClientCount() { return cableClients.size; },
+    // Push an `agents` frame to every subscribed cable client.
+    cablePush(body) {
+      for (const c of cableClients) if (c.subscribed) cableSend(c, agentsFrame(body));
+    },
+    // Access ended: the `access_ended` message, then `disconnect` reconnect:false and close.
+    cableAccessEnded(reason = 'disconnected') {
+      for (const c of cableClients) {
+        cableSend(c, { identifier: CABLE_IDENTIFIER, message: { type: 'access_ended', reason } });
+        cableDisconnect(c, 'unauthorized', false);
+      }
+    },
+    // Send raw text (a malformed or unknown frame) to every cable client.
+    cableRaw(text) {
+      for (const c of cableClients) if (c.ws.readyState === 1) c.ws.send(text);
+    },
+    // A scripted drop: every cable socket dies without a closing frame.
+    cableDrop() {
+      for (const c of cableClients) c.ws.terminate();
+    },
     requests(method, path) {
       return state.ledger.filter((e) => e.method === method && e.path === path);
     },
     async stop() {
+      for (const c of cableClients) clearInterval(c.pinger);
       for (const s of sockets) s.destroy();
+      wss.close();
       await new Promise((resolve) => server.close(resolve));
     },
   };
