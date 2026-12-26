@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { streamApi } from '@/lib/stream';
 import { postJson, fetchBounded, pollerFetchOptions } from '@/lib/api';
-import { summarizeRestoreStopped } from '@/lib/restoreStopped';
+import { summarizeRestoreStopped, describeRestoreAll } from '@/lib/restoreStopped';
 import { mergeRecentlyClosed, type RecentlyClosedEntry } from '@/lib/storage';
 import { mergeHostList } from '@/lib/hostList';
 import { useWatchCatchup } from '@/lib/useWatchCatchup';
@@ -990,9 +990,13 @@ function App() {
   // discover refresh, and a reconnect bump for each restored chat so an OPEN pane
   // that sat in session_dead re-attaches — same key respawnChat bumps (`key||id`).
   const restoringStoppedRef = useRef(false);
+  // The host whose batch is in flight, set/cleared on the REAL POST leg (WARDEN-2268): the
+  // sidebar only sees the request (dialog-open) leg, so its busy state is driven from here.
+  const [restoringStoppedHost, setRestoringStoppedHost] = useState<string | null>(null);
   const respawnStopped = useCallback(async (host: string) => {
     if (restoringStoppedRef.current) return;
     restoringStoppedRef.current = true;
+    setRestoringStoppedHost(host);
     try {
       const result = await postJson('/api/respawn-stopped', { host });
       if (!result.ok) {
@@ -1013,8 +1017,26 @@ function App() {
       }
     } finally {
       restoringStoppedRef.current = false;
+      setRestoringStoppedHost(null);
     }
   }, [discoverHost, bumpReconnectToken, readNotificationPrefs]);
+
+  // "Restore all" asks first (WARDEN-2268): the sidebar button calls `requestRestoreAll`,
+  // which opens a dialog naming how many chats will start; only Confirm posts. Ungated
+  // on purpose (no predicate): restoring is not destructive, so it ignores the
+  // "Confirm before destructive actions" preference.
+  const {
+    target: restoreAllHost,
+    request: requestRestoreAll,
+    confirm: confirmRestoreAll,
+    cancel: cancelRestoreAll,
+  } = useConfirmTarget(respawnStopped);
+  // Counts come from the host's FULL chat list (never the sidebar's search-filtered
+  // one): the server restores every confirmed-dead chat of the host.
+  const restoreAllPreview = useMemo(
+    () => (restoreAllHost === null ? null : describeRestoreAll(chats, restoreAllHost, Date.now())),
+    [restoreAllHost, chats],
+  );
 
   // Save a closed TEMPORARY session from the recently-closed flyout (WARDEN-1422):
   // promote it to persistent — it moves into its host's saved list, and its
@@ -1373,7 +1395,8 @@ function App() {
               onSaveSession={saveClosedSession}
               onReopenClosed={reopenClosed}
               onRespawn={respawnChat}
-              onRespawnStopped={respawnStopped}
+              onRespawnStopped={requestRestoreAll}
+              restoringStoppedHost={restoringStoppedHost}
               onKill={requestKill}
               onRename={renameChat}
               onRefresh={refresh}
@@ -1441,6 +1464,15 @@ function App() {
         cancelLabel="Cancel"
         destructive
         onConfirm={confirmKill}
+      />
+      <ConfirmDialog
+        open={restoreAllHost !== null}
+        onOpenChange={(o) => { if (!o) cancelRestoreAll(); }}
+        title="Restore stopped chats?"
+        description={restoreAllPreview?.message}
+        confirmLabel={`Restore ${restoreAllPreview?.total ?? 0} ${restoreAllPreview?.total === 1 ? 'chat' : 'chats'}`}
+        cancelLabel="Cancel"
+        onConfirm={confirmRestoreAll}
       />
       <ConfirmDialog
         open={forceKillTarget !== null}

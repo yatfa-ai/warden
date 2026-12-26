@@ -63,3 +63,67 @@ export function summarizeRestoreStopped(response: unknown): RestoreStoppedSummar
   }
   return { restored, alreadyRunning, unreachable, failed, toast: { variant, message } };
 }
+
+// ---- "Restore all" confirmation preview (WARDEN-2268, roadmap WARDEN-2231) ----
+//
+// The host view's "Restore all" starts every confirmed-dead saved tmux chat of the
+// host in one POST, so it asks first. This is the pure preview behind that dialog:
+// how many chats will start, how many of them run a command of their own (a plain
+// login shell has none), and how many have been stopped for more than two weeks.
+// Pass the host's FULL chat list (not a search-filtered one): the server restores
+// every confirmed-dead chat of the host, so a filtered list would undercount.
+
+/** A stopped chat counts as "long stopped" once its last activity is older than this. */
+export const RESTORE_STALE_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** The Chat fields the preview reads (structural, so no runtime import of types). */
+export interface RestorePreviewChat {
+  host: string;
+  kind?: string;
+  cmd?: string;
+  active?: boolean | null;
+  lastActivity?: number;
+}
+
+export interface RestoreAllPreview {
+  /** Chats a restore-all will start: this host's stopped, respawnable tmux rows. */
+  total: number;
+  /** Of those, how many have a non-empty `cmd` of their own to run. */
+  withCommand: number;
+  /** Of those, how many are a plain shell (empty `cmd`). */
+  plain: number;
+  /** Of those, how many were last active more than 14 days ago, or have no known activity. */
+  stale: number;
+  /** Plain-words dialog body. */
+  message: string;
+}
+
+export function describeRestoreAll(
+  chats: readonly RestorePreviewChat[],
+  host: string,
+  now: number,
+): RestoreAllPreview {
+  let total = 0;
+  let withCommand = 0;
+  let stale = 0;
+  for (const c of chats) {
+    if (c.host !== host || c.kind !== 'tmux' || c.cmd == null || c.active !== false) continue;
+    total += 1;
+    if (c.cmd !== '') withCommand += 1;
+    const last = c.lastActivity;
+    if (typeof last !== 'number' || !Number.isFinite(last) || now - last > RESTORE_STALE_MS) stale += 1;
+  }
+  const plain = total - withCommand;
+
+  const sentences = [`Start ${total} stopped ${plural(total, 'chat', 'chats')} on ${host}?`];
+  if (withCommand > 0) {
+    sentences.push(`${withCommand} will run ${plural(withCommand, 'its', 'their')} own command.`);
+  }
+  if (stale > 0) {
+    sentences.push(`${stale} ${plural(stale, 'has', 'have')} been stopped for more than two weeks.`);
+  }
+  sentences.push(
+    `Each comes back in its recorded folder; chats with a saved restore command still ask before running it.`,
+  );
+  return { total, withCommand, plain, stale, message: sentences.join(' ') };
+}

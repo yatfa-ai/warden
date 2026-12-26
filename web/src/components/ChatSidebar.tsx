@@ -116,6 +116,8 @@ export interface ChatSidebarProps {
   onRespawn: (id: string) => void;
   /** Recreate every confirmed-dead saved chat of a host in one action (WARDEN-2250). */
   onRespawnStopped: (host: string) => void | Promise<void>;
+  /** Host whose "Restore all" batch is in flight (App owns it: the POST runs after the confirm dialog). */
+  restoringStoppedHost?: string | null;
   /** Delete a saved session (kill + forget; confirm-gated in App). */
   onKill: (id: string) => void;
   onRename: (session: string, kind: string, name: string, host?: string) => void;
@@ -130,7 +132,7 @@ type SidebarView = { kind: 'root' } | { kind: 'host'; host: string } | { kind: '
 
 export function ChatSidebar({
   chats, tempChats, hosts, onOpenChat, onSpawnShell, onSaveSession,
-  onReopenClosed, onRespawn, onRespawnStopped, onKill, onRename, onRefresh, onDiscoverHost, loading,
+  onReopenClosed, onRespawn, onRespawnStopped, restoringStoppedHost, onKill, onRename, onRefresh, onDiscoverHost, loading,
   discoverErrors,
 }: ChatSidebarProps) {
   // Host connectivity (WARDEN-1651): subscribed here, not threaded from App — one shared TanStack key
@@ -471,12 +473,9 @@ export function ChatSidebar({
 
   // ---- view bodies ----
 
-  // "Restore all" in flight, per host: disables the button until the batch settles (WARDEN-2250).
-  const [restoringHost, setRestoringHost] = useState<string | null>(null);
-  const restoreAll = async (host: string) => {
-    setRestoringHost(host);
-    try { await onRespawnStopped(host); } finally { setRestoringHost(null); }
-  };
+  // "Restore all" in flight, per host: the button is disabled until the batch settles (WARDEN-2250).
+  // The state lives in App (WARDEN-2268): the click only opens a confirm dialog, the POST runs later.
+  const restoringHost = restoringStoppedHost ?? null;
 
   const renderHostView = (H: string) => {
     const hostChats = chats.filter((c) => c.host === H);
@@ -567,7 +566,7 @@ export function ChatSidebar({
                         size="sm"
                         className="h-6 gap-1 text-[10.5px]"
                         disabled={restoringHost === H}
-                        onClick={() => void restoreAll(H)}
+                        onClick={() => void onRespawnStopped(H)}
                         data-testid="restore-all-stopped"
                       >
                         {restoringHost === H ? 'Restoring…' : `Restore all (${restorableCount})`}

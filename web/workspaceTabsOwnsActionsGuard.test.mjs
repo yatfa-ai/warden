@@ -32,7 +32,7 @@ test('(a) App.tsx sheds the six hooks, the close-confirm machine and its dialog'
   assert.ok(!/recordFeatureUse\('workspace-(switch|create)'\)/.test(appSrc), 'workspace ticks must not be in App.tsx');
 });
 
-test('(b) App renders <WorkspaceTabs/> once with no action props; useConfirmTarget stays for the kill machines', () => {
+test('(b) App renders <WorkspaceTabs/> once with no action props; useConfirmTarget stays for the kill machines and restore-all', () => {
   assert.strictEqual(count(appSrc, /^\s*<WorkspaceTabs\b/gm), 1, 'rendered exactly once');
   const tag = appSrc.match(/^\s*<WorkspaceTabs\b[^>]*?\/>/ms);
   assert.ok(tag, 'self-closing <WorkspaceTabs … /> found');
@@ -40,7 +40,7 @@ test('(b) App renders <WorkspaceTabs/> once with no action props; useConfirmTarg
     assert.ok(!new RegExp(`\\b${p}\\b`).test(tag[0]), `${p} prop must be gone`);
   }
   assert.ok(/import \{ useConfirmTarget \}/.test(appSrc), 'useConfirmTarget import stays in App');
-  assert.strictEqual(count(appSrc, /useConfirmTarget\(/g), 2, 'two kill machines remain');
+  assert.strictEqual(count(appSrc, /useConfirmTarget\(/g), 3, 'two kill machines and the restore-all machine remain');
 });
 
 test('(c) WorkspaceTabs owns the six hooks, the confirm machine (ungated) and the dialog', () => {
