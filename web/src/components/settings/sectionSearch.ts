@@ -554,6 +554,7 @@ export const SETTINGS_SECTIONS = [
       { anchorId: 'experimental-attention', terms: ['Attention', 'needs attention badge', 'return banner', 'watched chats'] },
       { anchorId: 'experimental-claudeResume', terms: ['Claude session resume', 'resume session', 'past conversations'] },
       { anchorId: 'experimental-paneExport', terms: ['Pane export', 'download pane', 'export pane'] },
+      { anchorId: 'experimental-yatfaAgents', terms: ['yatfa agents', 'yatfa account', 'connect to yatfa'] },
       { anchorId: 'experimental-gitClient', terms: ['Git client', 'source control', 'git status'] },
       { anchorId: 'experimental-collections', terms: ['Collections'] },
       { anchorId: 'experimental-tags', terms: ['Tags', 'session tags'] },

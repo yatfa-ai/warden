@@ -157,11 +157,11 @@ const MAX_ROUTE_SEGMENTS = 4;
 // segment is not a leak (it folds to `id`), it is a LOSS OF RESOLUTION: the
 // route stops being distinguishable in the aggregate.
 const ROUTE_SEGMENTS = Object.freeze([
-  'activity', 'agent-notes', 'agent-states', 'agents', 'api', 'budget', 'chats',
+  'activity', 'agent-notes', 'agent-states', 'agents', 'api', 'budget', 'cancel', 'check', 'chats',
   'claude-session', 'claude-sessions', 'claude-sessions-all',
-  'claude-sessions-search', 'collections', 'companion', 'config',
+  'claude-sessions-search', 'collections', 'companion', 'config', 'connect',
   'cross-agent-diff', 'diagnostics',
-  'directives', 'discover', 'file-exists', 'fleet', 'git-blame', 'git-branch',
+  'directives', 'disconnect', 'discover', 'file-exists', 'fleet', 'git-blame', 'git-branch',
   'git-cat-file', 'git-conflict', 'git-diff', 'git-ls', 'git-log',
   'git-range-diff', 'git-reflog', 'git-remote', 'git-show', 'git-stash',
   'git-stash-show', 'git-status', 'health', 'hosts', 'key',
@@ -169,7 +169,7 @@ const ROUTE_SEGMENTS = Object.freeze([
   'respawn', 'respawn-stopped', 'resume', 'save-session', 'search-files', 'search-pane', 'send', 'series',
   'session-kill', 'session-tags', 'sessions', 'spawn', 'ssh-hosts', 'stalls',
   'stats', 'status', 'telemetry-test', 'this-session', 'uninstall',
-  'webhook-test',
+  'webhook-test', 'yatfa',
 ]);
 const DEFAULT_SEGMENT_SET = new Set(ROUTE_SEGMENTS);
 

@@ -106,8 +106,8 @@ export const UNMATCHED_OPERATION = 'unmatched';
 // routes the request 404s past it; either way the fold lands on the
 // pattern's `get-` key), while auto-OPTIONS answers never match a route and
 // fold into the budgeted unmatched sink. The wire caps one event at
-// 129 operations (schema MAX_OPERATIONS_PER_EVENT): 96 + 1 reserved = 97 ≤ 129.
-export const REQUEST_MAX_OPERATIONS = 96;
+// 129 operations (schema MAX_OPERATIONS_PER_EVENT): 112 + 1 reserved = 113 ≤ 129.
+export const REQUEST_MAX_OPERATIONS = 112;
 
 // The schema validator's operation-name pattern, mirrored locally (canonical
 // source: web/src/lib/telemetry/schema.ts OPERATION_NAME_RE, same as
