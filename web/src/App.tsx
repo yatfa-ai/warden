@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { streamApi } from '@/lib/stream';
 import { postJson, fetchBounded, pollerFetchOptions } from '@/lib/api';
-import { summarizeRestoreStopped } from '@/lib/restoreStopped';
+import { summarizeRestoreStopped, describeRestoreAll } from '@/lib/restoreStopped';
 import { mergeRecentlyClosed, type RecentlyClosedEntry } from '@/lib/storage';
 import { mergeHostList } from '@/lib/hostList';
 import { useWatchCatchup } from '@/lib/useWatchCatchup';
@@ -1016,6 +1016,23 @@ function App() {
     }
   }, [discoverHost, bumpReconnectToken, readNotificationPrefs]);
 
+  // "Restore all" asks first (WARDEN-2268): the sidebar button calls `requestRestoreAll`,
+  // which opens a dialog naming how many chats will start; only Confirm posts. Ungated
+  // on purpose (no predicate): restoring is not destructive, so it ignores the
+  // "Confirm before destructive actions" preference.
+  const {
+    target: restoreAllHost,
+    request: requestRestoreAll,
+    confirm: confirmRestoreAll,
+    cancel: cancelRestoreAll,
+  } = useConfirmTarget(respawnStopped);
+  // Counts come from the host's FULL chat list (never the sidebar's search-filtered
+  // one): the server restores every confirmed-dead chat of the host.
+  const restoreAllPreview = useMemo(
+    () => (restoreAllHost === null ? null : describeRestoreAll(chats, restoreAllHost, Date.now())),
+    [restoreAllHost, chats],
+  );
+
   // Save a closed TEMPORARY session from the recently-closed flyout (WARDEN-1422):
   // promote it to persistent — it moves into its host's saved list, and its
   // accident-insurance entry leaves the list (it is no longer a closed temp).
@@ -1373,7 +1390,7 @@ function App() {
               onSaveSession={saveClosedSession}
               onReopenClosed={reopenClosed}
               onRespawn={respawnChat}
-              onRespawnStopped={respawnStopped}
+              onRespawnStopped={requestRestoreAll}
               onKill={requestKill}
               onRename={renameChat}
               onRefresh={refresh}
@@ -1441,6 +1458,15 @@ function App() {
         cancelLabel="Cancel"
         destructive
         onConfirm={confirmKill}
+      />
+      <ConfirmDialog
+        open={restoreAllHost !== null}
+        onOpenChange={(o) => { if (!o) cancelRestoreAll(); }}
+        title="Restore stopped chats?"
+        description={restoreAllPreview?.message}
+        confirmLabel={`Restore ${restoreAllPreview?.total ?? 0} ${restoreAllPreview?.total === 1 ? 'chat' : 'chats'}`}
+        cancelLabel="Cancel"
+        onConfirm={confirmRestoreAll}
       />
       <ConfirmDialog
         open={forceKillTarget !== null}

@@ -15,7 +15,7 @@ const { code } = await transformWithOxc(readFileSync(file, 'utf8'), file, {});
 const tmp = mkdtempSync(join(tmpdir(), 'warden-restore-stopped-'));
 const out = join(tmp, 'restoreStopped.mjs');
 writeFileSync(out, code);
-const { summarizeRestoreStopped } = await import(out);
+const { summarizeRestoreStopped, describeRestoreAll, RESTORE_STALE_MS } = await import(out);
 rmSync(tmp, { recursive: true, force: true });
 
 test('all restored → success, plural copy', () => {
@@ -74,4 +74,58 @@ test('malformed / absent input never throws and reads as empty', () => {
   const s = summarizeRestoreStopped({ restored: [1, null, 'h:a'], failed: [null, { id: 7 }] });
   assert.deepEqual(s.restored, ['h:a']);
   assert.deepEqual(s.failed, [{ id: '', error: 'unknown error' }]);
+});
+
+// ---- describeRestoreAll (WARDEN-2268) ----
+const NOW = 1_800_000_000_000;
+const row = (o = {}) => ({ host: 'h1', kind: 'tmux', cmd: 'claude', active: false, lastActivity: NOW - 1000, ...o });
+
+test('describeRestoreAll: empty list → total 0, nothing to claim', () => {
+  const d = describeRestoreAll([], 'h1', NOW);
+  assert.deepEqual([d.total, d.withCommand, d.plain, d.stale], [0, 0, 0, 0]);
+  assert.equal(d.message.startsWith('Start 0 stopped chats on h1?'), true);
+  assert.doesNotMatch(d.message, /own command|two weeks/);
+});
+
+test('describeRestoreAll: counts total, own-command, plain and stale', () => {
+  const chats = [
+    row({ cmd: 'claude' }),
+    row({ cmd: 'bash' }),
+    row({ cmd: '' }),
+    row({ cmd: '', lastActivity: NOW - RESTORE_STALE_MS - 1 }),
+    row({ cmd: 'claude', lastActivity: undefined }),
+  ];
+  const d = describeRestoreAll(chats, 'h1', NOW);
+  assert.equal(d.total, 5);
+  assert.equal(d.withCommand, 3);
+  assert.equal(d.plain, 2);
+  assert.equal(d.stale, 2);
+  assert.match(d.message, /^Start 5 stopped chats on h1\? 3 will run their own command\. 2 have been stopped for more than two weeks\./);
+  assert.match(d.message, /recorded folder/);
+  assert.match(d.message, /still ask before running it/);
+});
+
+test('describeRestoreAll: 14-day boundary — exactly 14 days is not stale, one ms older is', () => {
+  const d = describeRestoreAll([
+    row({ lastActivity: NOW - RESTORE_STALE_MS }),
+    row({ lastActivity: NOW - RESTORE_STALE_MS - 1 }),
+  ], 'h1', NOW);
+  assert.equal(d.stale, 1);
+});
+
+test('describeRestoreAll: singular wording', () => {
+  const d = describeRestoreAll([row({ lastActivity: undefined })], 'h1', NOW);
+  assert.equal(d.message.startsWith('Start 1 stopped chat on h1? 1 will run its own command. 1 has been stopped for more than two weeks.'), true);
+});
+
+test('describeRestoreAll: only this host\'s stopped respawnable tmux rows count', () => {
+  const d = describeRestoreAll([
+    row(),
+    row({ host: 'h2' }),
+    row({ active: true }),
+    row({ active: null }),
+    row({ cmd: undefined }),
+    row({ kind: 'yatfa' }),
+  ], 'h1', NOW);
+  assert.equal(d.total, 1);
 });

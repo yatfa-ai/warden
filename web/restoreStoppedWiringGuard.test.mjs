@@ -17,8 +17,25 @@ test('App posts to /api/respawn-stopped exactly once and passes the host', () =>
   assert.match(app, /postJson\('\/api\/respawn-stopped', \{ host \}\)/);
 });
 
-test('App hands respawnStopped to the sidebar as onRespawnStopped', () => {
-  assert.match(app, /onRespawnStopped=\{respawnStopped\}/);
+test('App hands the sidebar the REQUEST leg, not respawnStopped, and confirms before posting (WARDEN-2268)', () => {
+  assert.match(app, /useConfirmTarget\(respawnStopped\)\s*;/); // ungated: no destructive-actions predicate
+  assert.match(app, /request: requestRestoreAll/);
+  assert.match(app, /onRespawnStopped=\{requestRestoreAll\}/);
+  assert.doesNotMatch(app, /onRespawnStopped=\{respawnStopped\}/);
+  // respawnStopped is reachable only via the confirm hook: its mentions are its own definition and the hook argument.
+  assert.equal(app.split('respawnStopped').length - 1, 2);
+});
+
+test('the restore-all dialog is non-destructive, opens on the target, cancel clears, confirm runs the hook, counts from the full chat list', () => {
+  const i = app.indexOf('open={restoreAllHost !== null}');
+  assert.ok(i > 0);
+  const block = app.slice(i, app.indexOf('/>', i));
+  assert.match(block, /onOpenChange=\{\(o\) => \{ if \(!o\) cancelRestoreAll\(\); \}\}/);
+  assert.match(block, /onConfirm=\{confirmRestoreAll\}/);
+  assert.match(block, /description=\{restoreAllPreview\?\.message\}/);
+  assert.match(block, /Restore \$\{/);
+  assert.doesNotMatch(block, /destructive/);
+  assert.match(app, /describeRestoreAll\(chats, restoreAllHost, Date\.now\(\)\)/);
 });
 
 test('App re-attaches restored panes with the same key respawnChat bumps', () => {
