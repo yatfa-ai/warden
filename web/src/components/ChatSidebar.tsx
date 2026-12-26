@@ -668,8 +668,8 @@ export function ChatSidebar({
             onEnterHost={enterHost}
             onDiscoverHost={(h) => { void onDiscoverHost(h); }}
           />
-          {/* WARDEN-2274: read-only yatfa agents by project — mounted (and its stream opened) only while the switch is on */}
-          {yatfaAgentsOn && <YatfaAgentsSection />}
+          {/* WARDEN-2274: yatfa agents by project — mounted (and its stream opened) only while the switch is on; WARDEN-2278: a row matching a discovered Docker chat opens it */}
+          {yatfaAgentsOn && <YatfaAgentsSection chats={chats} onOpenChat={onOpenChat} />}
           {collectionsOn && (
             <>
               <div className="mx-2 mt-2.5 border-t border-border/50" />

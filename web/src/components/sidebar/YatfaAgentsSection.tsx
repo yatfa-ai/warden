@@ -1,7 +1,8 @@
 // yatfa agents section — the read-only "yatfa" block under HOSTS (WARDEN-2274).
 // The connected person's yatfa agents, grouped by project, live from
-// GET /api/yatfa/agents/stream. Rows are INERT: no click, no open action, no
-// context menu — opening one is a later ticket. Everything here sits behind the
+// GET /api/yatfa/agents/stream. A row is INERT unless its agent is also a Docker
+// chat Warden already discovered (matched on container_name, WARDEN-2278): then
+// the SAME row is a button that opens that terminal. Everything here sits behind the
 // `yatfaAgents` Experimental switch (ChatSidebar mounts it only while on).
 //
 // `YatfaAgentsView` is the pure render (state in, markup out); `YatfaAgentsSection`
@@ -14,12 +15,18 @@ import {
   ACCESS_ENDED_LINE,
   groupYatfaProjects,
   isAccessEnded,
+  matchYatfaAgentToChat,
+  type MatchableChat,
   type YatfaAgentsState,
 } from '@/lib/yatfaAgents';
 
 export interface YatfaAgentsViewProps {
   state: YatfaAgentsState;
   reconnecting?: boolean;
+  /** The sidebar's saved chats — a yatfa agent matching one becomes a button. */
+  chats?: readonly MatchableChat[];
+  /** Called with the matched chat's `key || id`, exactly as a Docker row's open does. */
+  onOpenChat?: (id: string) => void;
 }
 
 /** Does the section have anything to say? Empty-and-fine renders nothing. */
@@ -27,7 +34,7 @@ function yatfaSectionVisible(state: YatfaAgentsState): boolean {
   return isAccessEnded(state) || state.projects.some((p) => p.agents.length > 0);
 }
 
-export function YatfaAgentsView({ state, reconnecting = false }: YatfaAgentsViewProps) {
+export function YatfaAgentsView({ state, reconnecting = false, chats = [], onOpenChat }: YatfaAgentsViewProps) {
   if (!yatfaSectionVisible(state)) return null;
   const accessEnded = isAccessEnded(state);
   const groups = accessEnded ? [] : groupYatfaProjects(state.projects);
@@ -59,22 +66,38 @@ export function YatfaAgentsView({ state, reconnecting = false }: YatfaAgentsView
                 <span className="min-w-0 flex-1 wrap-anywhere">{g.name}</span>
                 <span className="flex-none">{g.agents.length}</span>
               </div>
-              {g.agents.map((a) => (
-                <div
-                  key={a.id}
-                  className="flex min-w-0 items-center gap-[7px] rounded-[7px] px-1.5 py-1 text-[11.5px] text-foreground"
-                  data-testid={`yatfa-agent-${a.id}`}
-                >
-                  <StatusDot
-                    tone={a.running ? 'green' : 'muted'}
-                    variant={a.running ? 'solid' : 'ring'}
-                    label={a.running ? 'running' : 'not running'}
-                  />
-                  <span className="min-w-0 flex-1 wrap-anywhere">{a.name}</span>
-                  {a.role !== null && <span className="flex-none text-[10px] text-muted-foreground">{a.role}</span>}
-                  {a.waitingForPerson && <span className="flex-none text-[10px] text-yellow-500">waiting for you</span>}
-                </div>
-              ))}
+              {g.agents.map((a) => {
+                const chat = onOpenChat ? matchYatfaAgentToChat(a, chats) : null;
+                const body = (
+                  <>
+                    <StatusDot
+                      tone={a.running ? 'green' : 'muted'}
+                      variant={a.running ? 'solid' : 'ring'}
+                      label={a.running ? 'running' : 'not running'}
+                    />
+                    <span className="min-w-0 flex-1 wrap-anywhere">{a.name}</span>
+                    {a.role !== null && <span className="flex-none text-[10px] text-muted-foreground">{a.role}</span>}
+                    {a.waitingForPerson && <span className="flex-none text-[10px] text-yellow-500">waiting for you</span>}
+                  </>
+                );
+                const cls = 'flex min-w-0 items-center gap-[7px] rounded-[7px] px-1.5 py-1 text-[11.5px] text-foreground';
+                return chat && onOpenChat ? (
+                  <button
+                    key={a.id}
+                    type="button"
+                    title="Open its terminal"
+                    className={`${cls} w-full cursor-pointer text-left hover:bg-accent`}
+                    data-testid={`yatfa-agent-${a.id}`}
+                    onClick={() => onOpenChat(chat.key || chat.id)}
+                  >
+                    {body}
+                  </button>
+                ) : (
+                  <div key={a.id} className={cls} data-testid={`yatfa-agent-${a.id}`}>
+                    {body}
+                  </div>
+                );
+              })}
             </div>
           ))}
         </div>
@@ -83,7 +106,7 @@ export function YatfaAgentsView({ state, reconnecting = false }: YatfaAgentsView
   );
 }
 
-export function YatfaAgentsSection() {
+export function YatfaAgentsSection({ chats, onOpenChat }: Pick<YatfaAgentsViewProps, 'chats' | 'onOpenChat'>) {
   const { state, reconnecting } = useYatfaAgents();
-  return <YatfaAgentsView state={state} reconnecting={reconnecting} />;
+  return <YatfaAgentsView state={state} reconnecting={reconnecting} chats={chats} onOpenChat={onOpenChat} />;
 }

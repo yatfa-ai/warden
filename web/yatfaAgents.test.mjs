@@ -151,6 +151,87 @@ test('markup: two projects render two groups with counts, running and waiting ma
   assert.doesNotMatch(html, /<button|onclick/i);
 });
 
+test('reducer carries containerName/hostName and tolerates a missing or odd host', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'A', agents: [
+    agent('a1', 'one', { container_name: 'acme-worker-2', host: { id: 'h', name: 'Box' } }),
+    agent('a2', 'two', { container_name: undefined, host: undefined }),
+    agent('a3', 'three', { host: 'nope' }),
+    agent('a4', 'four', { host: { id: 'h' }, container_name: 7 }),
+  ] }]));
+  const [a1, a2, a3, a4] = s.projects[0].agents;
+  assert.equal(a1.containerName, 'acme-worker-2');
+  assert.equal(a1.hostName, 'Box');
+  assert.deepEqual([a2.containerName, a2.hostName], [null, null]);
+  assert.equal(a3.hostName, null);
+  assert.deepEqual([a4.containerName, a4.hostName], [null, null]);
+  assert.equal(groupYatfaProjects(s.projects)[0].agents.find((a) => a.id === 'a1').containerName, 'acme-worker-2');
+});
+
+const chat = (host, container, extra = {}) => ({ id: `${host}:${container}`, key: container, kind: 'yatfa', host, container, active: true, ...extra });
+const ag = (containerName, hostName = null) => ({ containerName, hostName });
+
+test('matcher: a unique container match wins, whatever the host', () => {
+  const c = chat('(local)', 'acme-worker-2');
+  assert.equal(L.matchYatfaAgentToChat(ag('acme-worker-2', 'Laptop'), [chat('h', 'other'), c]), c);
+  assert.equal(L.matchYatfaAgentToChat(ag('acme-worker-2'), [c]), c);
+});
+
+test('matcher: the same container on two hosts is resolved by host name, case-insensitively', () => {
+  const a = chat('Box-A', 'acme-worker-2');
+  const b = chat('box-b', 'acme-worker-2');
+  assert.equal(L.matchYatfaAgentToChat(ag('acme-worker-2', 'box-a'), [a, b]), a);
+  assert.equal(L.matchYatfaAgentToChat(ag('acme-worker-2', 'BOX-B'), [a, b]), b);
+});
+
+test('matcher: two hosts that cannot be told apart give no match', () => {
+  const a = chat('box-a', 'acme-worker-2');
+  const b = chat('box-b', 'acme-worker-2');
+  assert.equal(L.matchYatfaAgentToChat(ag('acme-worker-2', 'elsewhere'), [a, b]), null);
+  assert.equal(L.matchYatfaAgentToChat(ag('acme-worker-2', null), [a, b]), null);
+  assert.equal(L.matchYatfaAgentToChat(ag('acme-worker-2', 'box-a'), [a, chat('BOX-A', 'acme-worker-2', { id: 'dup' })]), null);
+});
+
+test('matcher: null container, no candidate, and non-yatfa chats give no match', () => {
+  assert.equal(L.matchYatfaAgentToChat(ag(null, 'box'), [chat('box', 'x')]), null);
+  assert.equal(L.matchYatfaAgentToChat(ag('x'), []), null);
+  assert.equal(L.matchYatfaAgentToChat(ag('x'), [chat('box', 'x', { kind: 'tmux' }), chat('box', 'x', { kind: undefined })]), null);
+});
+
+test('matcher: a stopped chat still matches', () => {
+  const c = chat('box', 'x', { active: false });
+  assert.equal(L.matchYatfaAgentToChat(ag('x'), [c]), c);
+});
+
+const ONE = [{ id: 'p1', name: 'Alpha', agents: [
+  agent('a1', 'acme-worker-2', { container_name: 'acme-worker-2', host: { id: 'h', name: 'box-a' } }),
+  agent('a2', 'acme-worker-3', { container_name: 'acme-worker-3', host: { id: 'h', name: 'nowhere' } }),
+] }];
+
+test('markup: a matched row is ONE button wired to the open path; an unmatched row stays inert', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame(ONE));
+  const chats = [chat('box-a', 'acme-worker-2'), chat('box-a', 'acme-worker-3'), chat('box-b', 'acme-worker-3')];
+  const html = render(s, { chats, onOpenChat: () => {} });
+  assert.equal((html.match(/data-testid="yatfa-agent-a1"/g) ?? []).length, 1);
+  assert.equal((html.match(/data-testid="yatfa-agent-a2"/g) ?? []).length, 1);
+  assert.equal((html.match(/<button/g) ?? []).length, 1);
+  assert.match(html, /<button[^>]*title="Open its terminal"[^>]*data-testid="yatfa-agent-a1"/);
+  assert.match(html, /<div[^>]*data-testid="yatfa-agent-a2"/);
+  assert.match(html, />acme-worker-2</);
+});
+
+test('markup: without chats or an open handler no row is a button', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame(ONE));
+  assert.doesNotMatch(render(s), /<button/);
+  assert.doesNotMatch(render(s, { chats: [chat('box-a', 'acme-worker-2')] }), /<button/);
+});
+
+test('the click calls onOpenChat with the matched chat key || id', () => {
+  const src = readFileSync(resolve(__dirname, 'src/components/sidebar/YatfaAgentsSection.tsx'), 'utf8');
+  assert.match(src, /onClick=\{\(\) => onOpenChat\(chat\.key \|\| chat\.id\)\}/);
+  const cs = readFileSync(resolve(__dirname, 'src/components/ChatSidebar.tsx'), 'utf8');
+  assert.match(cs, /<YatfaAgentsSection chats=\{chats\} onOpenChat=\{onOpenChat\} \/>/);
+});
+
 test('markup: access_ended shows the one line and no rows', () => {
   const s1 = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame(TWO));
   const html = render(applyYatfaFrame(s1, frame({ type: 'ended', state: 'access_ended', message: 'x@y.z lost access' })));
@@ -174,7 +255,7 @@ test('markup: reconnecting keeps the rows and says so', () => {
 test('source guard: ChatSidebar mounts the section only behind the yatfaAgents switch', () => {
   const src = readFileSync(resolve(__dirname, 'src/components/ChatSidebar.tsx'), 'utf8');
   assert.match(src, /yatfaAgents: yatfaAgentsOn/);
-  assert.match(src, /\{yatfaAgentsOn && <YatfaAgentsSection \/>\}/);
+  assert.match(src, /\{yatfaAgentsOn && <YatfaAgentsSection /);
   assert.equal((src.match(/<YatfaAgentsSection/g) ?? []).length, 1);
 });
 
