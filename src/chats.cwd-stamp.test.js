@@ -138,6 +138,88 @@ describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
     });
   });
 
+  describe('stampCatalogCwd name backfill (WARDEN-2258)', () => {
+    it('a saved shell named by its session id gets the folder-based name + nameAuto', async () => {
+      seed([entry('shell-0fipj8')]);
+      assert.strictEqual(await stampCatalogCwd('(local)', 'shell-0fipj8', '/home/u/repo'), true);
+      const [e] = readCatalog();
+      assert.deepStrictEqual([e.cwd, e.name, e.nameAuto], ['/home/u/repo', 'repo', true]);
+    });
+
+    it('an empty name counts as generated', async () => {
+      seed([entry('s', { name: '' })]);
+      assert.strictEqual(await stampCatalogCwd('(local)', 's', '/home/u/repo'), true);
+      assert.deepStrictEqual([readCatalog()[0].name, readCatalog()[0].nameAuto], ['repo', true]);
+    });
+
+    it('a cwd already stamped but a still-generated name is named on the next pass (no early return)', async () => {
+      seed([entry('shell-0fipj8', { cwd: '/home/u/repo' })]);
+      assert.strictEqual(await stampCatalogCwd('(local)', 'shell-0fipj8', '/home/u/repo'), true);
+      const [e] = readCatalog();
+      assert.deepStrictEqual([e.name, e.nameAuto], ['repo', true]);
+      // and now it is a true no-op: nothing left to change, no rewrite
+      const before = fs.readFileSync(catPath, 'utf8');
+      assert.strictEqual(await stampCatalogCwd('(local)', 'shell-0fipj8', '/home/u/repo'), false);
+      assert.strictEqual(fs.readFileSync(catPath, 'utf8'), before);
+    });
+
+    it('a temporary (unsaved) shell gets its cwd but is never renamed here', async () => {
+      seed([entry('shell-tmp', { temporary: true })]);
+      assert.strictEqual(await stampCatalogCwd('(local)', 'shell-tmp', '/home/u/repo'), true);
+      const [e] = readCatalog();
+      assert.deepStrictEqual([e.cwd, e.name], ['/home/u/repo', 'shell-tmp']);
+      assert.ok(!('nameAuto' in e));
+    });
+
+    it('a user-given name is never touched, and a later cwd change does not rename an auto name again', async () => {
+      seed([entry('u', { name: 'Release train' }), entry('shell-aaaaaa')]);
+      await stampCatalogCwd('(local)', 'u', '/home/u/repo');
+      assert.strictEqual(readCatalog()[0].name, 'Release train');
+      assert.ok(!('nameAuto' in readCatalog()[0]));
+      await stampCatalogCwd('(local)', 'shell-aaaaaa', '/home/u/first');
+      assert.strictEqual(await stampCatalogCwd('(local)', 'shell-aaaaaa', '/home/u/second'), true);
+      const e = readCatalog()[1];
+      assert.deepStrictEqual([e.cwd, e.name, e.nameAuto], ['/home/u/second', 'first', true]);
+    });
+
+    it('two same-repo shells discovered in one pass get `repo` and `repo 2`; uniqueness is per host, case-insensitive', async () => {
+      seed([entry('shell-a'), entry('shell-b'), entry('shell-c', { host: 'prod', kind: 'tmux' }), entry('shell-d', { name: 'REPO' })]);
+      await stampCatalogCwd('(local)', 'shell-a', '/w/repo');
+      await stampCatalogCwd('(local)', 'shell-b', '/w/repo');
+      await stampCatalogCwd('prod', 'shell-c', '/w/repo');
+      const cat = readCatalog();
+      assert.deepStrictEqual(cat.map((c) => c.name), ['repo 2', 'repo 3', 'repo', 'REPO']);
+    });
+
+    it('concurrent stamps of same-repo shells stay unique and deterministic', async () => {
+      seed([entry('shell-a'), entry('shell-b'), entry('shell-c')]);
+      await Promise.all(['shell-a', 'shell-b', 'shell-c'].map((s) => stampCatalogCwd('(local)', s, '/w/repo')));
+      assert.deepStrictEqual(readCatalog().map((c) => c.name).sort(), ['repo', 'repo 2', 'repo 3']);
+    });
+
+    it('a cwd with no folder basename keeps the generated name and gets no nameAuto', async () => {
+      seed([entry('shell-r'), entry('shell-w')]);
+      assert.strictEqual(await stampCatalogCwd('(local)', 'shell-r', '/'), true); // cwd itself still stamps
+      assert.strictEqual(await stampCatalogCwd('(local)', 'shell-w', 'C:\\'), true);
+      for (const e of readCatalog()) {
+        assert.strictEqual(e.name, e.session);
+        assert.ok(!('nameAuto' in e));
+      }
+      const before = fs.readFileSync(catPath, 'utf8');
+      assert.strictEqual(await stampCatalogCwd('(local)', 'shell-r', '/'), false);
+      assert.strictEqual(fs.readFileSync(catPath, 'utf8'), before);
+    });
+
+    it('telemetry names snapshot counts the backfilled row but emits no name text', async () => {
+      seed([entry('shell-0fipj8'), entry('shell-1abcde', { name: 'My release train' })]);
+      await stampCatalogCwd('(local)', 'shell-0fipj8', '/home/u/secret-repo');
+      const snap = buildNamesSnapshot(readCatalog());
+      assert.deepStrictEqual(snap.chats, ['My release train']);
+      assert.strictEqual(snap.chatCount, 2);
+      assert.ok(!JSON.stringify(snap).includes('secret-repo'));
+    });
+  });
+
   describe('discoverManual (remote site)', () => {
     const ENTRIES = () => [{ host: 'prod', session: 'sess-a', name: 'A', cwd: '/w', cmd: 'claude' }];
     const alive = { ok: true, stdout: '1 sess-a\n' };
