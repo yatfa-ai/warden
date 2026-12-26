@@ -253,8 +253,24 @@ export async function stampCatalogRestoreCmd(host, session, restoreCmd) {
   return !!(await mutateCatalog((catalog) => {
     const entry = catalog.find((c) => sameCatalogEntry(c, host, session));
     if (!entry) return undefined;
-    if (entry.restoreCmd === next) return undefined;
+    const unchanged = entry.restoreCmd === next;
+    // WARDEN-2272: an unnamed (temporary) shell that recorded a restore command is
+    // worth keeping — promote it exactly as /api/save-session does, in this same
+    // critical section (one write), so the dead-temp GC and respawn-stopped no
+    // longer drop it. An already-saved entry with the same command stays a no-op;
+    // a still-temporary entry is promoted even when the command was stored earlier.
+    if (unchanged && !entry.temporary) return undefined;
     entry.restoreCmd = next;
+    if (entry.temporary) {
+      entry.temporary = false;
+      // A generated name (the tmux id) becomes the folder-based default; a
+      // user-given name is never touched, and no cwd → no rename.
+      if (!entry.name || entry.name === entry.session) {
+        const others = catalog.filter((c) => c !== entry);
+        const autoName = defaultChatName(others, entry.host || LOCAL, entry.cwd);
+        if (autoName) { entry.name = autoName; entry.nameAuto = true; }
+      }
+    }
     return catalog;
   }));
 }
