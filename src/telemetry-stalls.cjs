@@ -168,7 +168,7 @@ const ROUTE_SEGMENTS = Object.freeze([
   'kill', 'pane', 'pane-export', 'pane-latency', 'pane-project', 'paste-image', 'pins', 'read-file', 'rename', 'reset',
   'respawn', 'respawn-stopped', 'resume', 'save-session', 'search-files', 'search-pane', 'send', 'series',
   'session-kill', 'session-tags', 'sessions', 'spawn', 'ssh-hosts', 'stalls',
-  'stats', 'status', 'telemetry-test', 'this-session', 'uninstall',
+  'stats', 'status', 'stream', 'telemetry-test', 'this-session', 'uninstall',
   'webhook-test', 'yatfa',
 ]);
 const DEFAULT_SEGMENT_SET = new Set(ROUTE_SEGMENTS);

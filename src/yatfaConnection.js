@@ -28,6 +28,7 @@
 import os from 'node:os';
 
 import * as realClient from './yatfaClient.js';
+import { openAgentsFeed } from './yatfaFeed.js';
 import { noopLog } from './retry.js';
 
 const MSG = {
@@ -44,6 +45,7 @@ const MSG = {
   noCredential: 'This computer is not connected to yatfa.',
   agentsUnreachable: 'Could not reach yatfa right now. Showing the last agent list.',
   superseded: 'A newer connection attempt replaced this one.',
+  replaced: 'The yatfa connection changed — start following agents again.',
 };
 
 function defaultComputerName(max) {
@@ -61,6 +63,7 @@ export function createYatfaConnection({
   log = noopLog,
   now = () => Date.now(),
   clientOptions = {},
+  feedOptions = {},
 } = {}) {
   if (!store || typeof store.load !== 'function') {
     throw new TypeError('createYatfaConnection: `store` is required');
@@ -104,6 +107,129 @@ export function createYatfaConnection({
     } catch {
       return { connected: false, storage: 'none', origin: null, name: null };
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // follow (WARDEN-2270) — the live agent list, pushed
+  // ---------------------------------------------------------------------
+  // Reference-counted: the first listener opens ONE Action Cable feed
+  // (src/yatfaFeed.js) with the stored credential, the last unsubscribe closes
+  // it. The token goes to the feed and nowhere else — listeners only ever see
+  //   { type:'agents', version, projects }      (also written to agentsCache)
+  //   { type:'state', state:'connecting'|'live'|'reconnecting' }
+  //   { type:'ended', state, message }          once per listener, then silence
+  const listeners = new Set(); // entries { fn, done }
+  let feedHandle = null;
+  let feedGen = 0; // bumped whenever a feed is torn down, so late callbacks drop
+  let feedState = null;
+  let feedSettling = Promise.resolve(); // a terminal store.clear() in flight
+
+  function deliver(entry, event) {
+    if (entry.done) return;
+    if (event.type === 'ended') entry.done = true;
+    try { entry.fn(event); } catch { emit({ event: 'yatfa_follow_listener_threw' }); }
+  }
+
+  function broadcast(event) {
+    for (const entry of [...listeners]) deliver(entry, event);
+  }
+
+  function setFeedState(state) {
+    if (state === feedState) return;
+    feedState = state;
+    broadcast({ type: 'state', state });
+  }
+
+  // Tear the feed down and take every listener out; returns them so the caller
+  // can tell them why, once its own bookkeeping (a store clear) is finished.
+  function releaseFollows() {
+    feedGen += 1;
+    const taken = [...listeners];
+    listeners.clear();
+    feedState = null;
+    const h = feedHandle;
+    feedHandle = null;
+    if (h) { try { h.close(); } catch { /* best-effort */ } }
+    return taken;
+  }
+
+  function endFollows(state, message) {
+    for (const entry of releaseFollows()) deliver(entry, { type: 'ended', state, message });
+  }
+
+  async function startFeed() {
+    const gen = (feedGen += 1);
+    feedState = 'connecting';
+    await feedSettling.catch(() => {});
+    let l;
+    try { l = await store.load(); } catch { l = { ok: false, reason: 'unreadable' }; }
+    if (gen !== feedGen) return; // the last listener left, or the follow was ended
+    if (!l.ok) {
+      if (l.reason === 'unreadable') endFollows('unreadable', MSG.unreadable);
+      else endFollows('disconnected', MSG.noCredential);
+      return;
+    }
+    if (agentsCache && agentsCache.origin !== l.origin) dropAgentsCache();
+    const cacheAtOpen = cacheGen;
+
+    feedHandle = openAgentsFeed(l.origin, l.token, {
+      log: emit,
+      ...feedOptions,
+      onAgents: (body) => {
+        if (gen !== feedGen) return;
+        if (cacheAtOpen === cacheGen) agentsCache = { origin: l.origin, version: body.version, projects: body.projects };
+        if (mem.state !== 'awaiting_approval') {
+          mem.state = 'connected';
+          mem.lastOutcome = null;
+        }
+        broadcast({ type: 'agents', version: body.version, projects: body.projects });
+      },
+      onState: (s) => {
+        if (gen !== feedGen) return;
+        if (s === 'connecting' || s === 'live' || s === 'reconnecting') setFeedState(s);
+      },
+      onEnded: (result) => {
+        if (gen !== feedGen) return;
+        const taken = releaseFollows(); // stops any reconnect, whatever follows
+        const tell = (state, message) => {
+          for (const entry of taken) deliver(entry, { type: 'ended', state, message });
+        };
+        if (result.status === 'forget') {
+          feedSettling = (async () => {
+            try { await store.clear(); } catch { /* reported by status() as still present */ }
+            dropAgentsCache();
+            mem.state = 'disconnected';
+            mem.lastOutcome = outcome('disconnected', MSG.disconnected, { reason: result.reason ?? null });
+            emit({ event: 'yatfa_connection_forgotten' });
+            tell('disconnected', MSG.disconnected);
+          })();
+        } else if (result.status === 'access_ended') {
+          mem.state = 'access_ended';
+          mem.lastOutcome = outcome('access_ended', result.message, { reason: result.reason ?? null });
+          tell('access_ended', result.message ?? null);
+        } else {
+          // refused_redirect / invalid_origin: nothing proves the credential bad.
+          tell('failed', result.message ?? 'yatfa answered in a way Warden did not expect.');
+        }
+      },
+    });
+  }
+
+  function follow(listener) {
+    if (typeof listener !== 'function') throw new TypeError('follow: `listener` must be a function');
+    const entry = { fn: listener, done: false };
+    const first = listeners.size === 0;
+    listeners.add(entry);
+    if (first) startFeed().catch(() => endFollows('failed', 'Could not follow the yatfa agent list.'));
+    // A subscriber starts from what is known now: the feed state, and the cached
+    // list when there is one (a late joiner gets what the others already have).
+    deliver(entry, { type: 'state', state: feedState ?? 'connecting' });
+    if (agentsCache) deliver(entry, { type: 'agents', version: agentsCache.version, projects: agentsCache.projects });
+    return function unsubscribe() {
+      if (!listeners.delete(entry)) return;
+      entry.done = true;
+      if (listeners.size === 0) releaseFollows();
+    };
   }
 
   // ---------------------------------------------------------------------
@@ -185,6 +311,8 @@ export function createYatfaConnection({
         if (saved && saved.ok) {
           mem.state = 'connected';
           mem.lastOutcome = null;
+          // A followed feed belonged to the credential this one replaced.
+          endFollows('disconnected', MSG.replaced);
           emit({ event: 'yatfa_connection_connected' });
         } else {
           mem.state = 'failed';
@@ -317,6 +445,7 @@ export function createYatfaConnection({
       case 'forget': {
         try { await store.clear(); } catch { /* reported by status() as still present */ }
         dropAgentsCache();
+        endFollows('disconnected', MSG.disconnected);
         mem.state = 'disconnected';
         mem.lastOutcome = outcome('disconnected', MSG.disconnected, { reason: r.reason ?? null });
         emit({ event: 'yatfa_connection_forgotten' });
@@ -374,6 +503,7 @@ export function createYatfaConnection({
       case 'forget': {
         try { await store.clear(); } catch { /* reported by status() as still present */ }
         dropAgentsCache();
+        endFollows('disconnected', MSG.disconnected);
         mem.state = 'disconnected';
         mem.lastOutcome = outcome('disconnected', MSG.disconnected, { reason: r.reason ?? null });
         emit({ event: 'yatfa_connection_forgotten' });
@@ -408,6 +538,7 @@ export function createYatfaConnection({
   async function disconnect() {
     abortPending();
     dropAgentsCache();
+    endFollows('disconnected', MSG.disconnectedHere);
     if (saving) await saving.catch(() => {});
     let l;
     try { l = await store.load(); } catch { l = { ok: false, reason: 'unreadable' }; }
@@ -446,5 +577,5 @@ export function createYatfaConnection({
     return background;
   }
 
-  return { begin, cancel, status, check, agents, disconnect, credential, idle };
+  return { begin, cancel, status, check, agents, follow, disconnect, credential, idle };
 }
