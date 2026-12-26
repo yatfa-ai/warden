@@ -990,9 +990,13 @@ function App() {
   // discover refresh, and a reconnect bump for each restored chat so an OPEN pane
   // that sat in session_dead re-attaches — same key respawnChat bumps (`key||id`).
   const restoringStoppedRef = useRef(false);
+  // The host whose batch is in flight, set/cleared on the REAL POST leg (WARDEN-2268): the
+  // sidebar only sees the request (dialog-open) leg, so its busy state is driven from here.
+  const [restoringStoppedHost, setRestoringStoppedHost] = useState<string | null>(null);
   const respawnStopped = useCallback(async (host: string) => {
     if (restoringStoppedRef.current) return;
     restoringStoppedRef.current = true;
+    setRestoringStoppedHost(host);
     try {
       const result = await postJson('/api/respawn-stopped', { host });
       if (!result.ok) {
@@ -1013,6 +1017,7 @@ function App() {
       }
     } finally {
       restoringStoppedRef.current = false;
+      setRestoringStoppedHost(null);
     }
   }, [discoverHost, bumpReconnectToken, readNotificationPrefs]);
 
@@ -1391,6 +1396,7 @@ function App() {
               onReopenClosed={reopenClosed}
               onRespawn={respawnChat}
               onRespawnStopped={requestRestoreAll}
+              restoringStoppedHost={restoringStoppedHost}
               onKill={requestKill}
               onRename={renameChat}
               onRefresh={refresh}
