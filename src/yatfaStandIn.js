@@ -25,6 +25,10 @@
 //   session:    ok | invalid_token | disconnected | access_ended | redirect | hang |
 //               server_error (+ reason)
 //   disconnect: same set as session ('ok' answers 204)
+//   agents:     ok | invalid_token | disconnected | access_ended | redirect | hang |
+//               server_error (+ reason, version, projects). `ok` answers the
+//               two-project fixture (one project with no agents) with an ETag of
+//               the version, and 304 when If-None-Match carries that version.
 // `redirect` answers 302 to `${redirectTo}${path}` (the "other origin"): point
 // `si.redirectTo` at a second stand-in's origin.
 //
@@ -36,6 +40,45 @@ import http from 'node:http';
 export const STAND_IN_TOKEN = `wdn_${'a1b2c3d4'.repeat(8)}`;
 export const STAND_IN_DEVICE_SECRET = 'f'.repeat(64);
 export const STAND_IN_CONNECTION_ID = '5b2c1c4e-0d7e-4a39-9a55-3f0a7a2d9b10';
+export const STAND_IN_AGENTS_VERSION = '3a9c0d1e2f4b5a67';
+
+// Contract 6.1 fixture: two projects, the second with no listed agent.
+export function standInAgentsFixture() {
+  return [
+    {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'Acme',
+      prefix: 'ACME',
+      agents: [
+        {
+          id: 'aaaaaaaa-0000-4000-8000-000000000001',
+          name: 'acme-worker-2',
+          container_name: 'acme-worker-2',
+          role: 'worker',
+          project_id: '11111111-1111-4111-8111-111111111111',
+          project_name: 'Acme',
+          host: { id: 'bbbbbbbb-0000-4000-8000-000000000001', name: 'build-box' },
+          running: true,
+          liveness: 'alive',
+          waiting_for_person: false,
+        },
+        {
+          id: 'aaaaaaaa-0000-4000-8000-000000000002',
+          name: 'acme-planner',
+          container_name: 'acme-planner',
+          role: 'planner',
+          project_id: '11111111-1111-4111-8111-111111111111',
+          project_name: 'Acme',
+          host: null,
+          running: false,
+          liveness: 'unknown',
+          waiting_for_person: true,
+        },
+      ],
+    },
+    { id: '22222222-2222-4222-8222-222222222222', name: 'Zed', prefix: 'ZED', agents: [] },
+  ];
+}
 
 const REASON_MESSAGES = {
   account_inactive: 'This account is no longer active.',
@@ -49,6 +92,7 @@ function defaultScript() {
     poll: { pending: 0, then: 'approved' },
     session: { outcome: 'ok' },
     disconnect: { outcome: 'ok' },
+    agents: { outcome: 'ok' },
   };
 }
 
@@ -150,6 +194,19 @@ export async function startYatfaStandIn() {
           connection: { id: STAND_IN_CONNECTION_ID, name: "Ada's MacBook", connected_at: '2026-12-25T03:00:00Z' },
           user: { name: 'Ada' },
         }));
+    },
+
+    'GET /warden/api/agents'(req, res, path) {
+      const s = state.script.agents;
+      return sessionEndpoint(req, res, path, s, () => {
+        const version = s.version ?? STAND_IN_AGENTS_VERSION;
+        const etag = `"${version}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { etag, 'cache-control': 'no-store' });
+          return res.end();
+        }
+        return sendJson(res, 200, { version, projects: s.projects ?? standInAgentsFixture() }, { etag });
+      });
     },
 
     'DELETE /warden/api/session'(req, res, path) {
