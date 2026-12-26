@@ -71,6 +71,26 @@ Edit `~/.yatfa-warden/config.json`:
 
 Or use the CLI: `warden config edit`.
 
+## Restoring a chat after tmux is lost
+
+A program running inside a chat can tell Warden how to bring it back. Record the command from inside the pane:
+
+```bash
+tmux set-option @warden_restore_cmd 'claude --resume X'
+```
+
+Warden reads the option while the chat is alive and keeps it in `~/.yatfa-warden/chats.json`. If the tmux session is later lost (a reboot, a killed server), restoring the chat rebuilds the shell in its folder and asks `Run claude --resume X? [y/N]` first. Warden only **stores** the string, never runs it itself, and restore always asks before anything runs.
+
+When the program has finished and the command should no longer be offered, take it back by setting the option to the single word `-`:
+
+```bash
+tmux set-option @warden_restore_cmd -
+```
+
+The next discovery pass forgets the recorded command. Leaving the option **blank or unset never clears** it: a respawned shell has no option until the process records again, so a blank must not erase what a later restore needs. Clearing happens only while the chat is alive and answering, so an unreachable session keeps its command.
+
+The command must be a single line with no tabs, at most 4096 characters (`RESTORE_CMD_MAX`); anything else is ignored (it neither stores nor clears).
+
 ## CLI
 
 ```bash

@@ -4,7 +4,7 @@
 // Both share one shape; tmux.js switches between docker-exec and bare tmux by
 // whether `container` is set, and uses `session` for the tmux target.
 import { run, runWithPool, runLocalTmux, shellQuote } from './ssh.js';
-import { loadCatalog, stampCatalogActivity, stampCatalogCwd, stampCatalogRestoreCmd, normalizeRestoreCmd, mutateCatalog } from './config.js';
+import { loadCatalog, stampCatalogActivity, stampCatalogCwd, stampCatalogRestoreCmd, clearCatalogRestoreCmd, normalizeRestoreCmd, isRestoreCmdClear, mutateCatalog } from './config.js';
 import { ROLES, parseContainerName, buildChat, sortChats, windowActivityToMs, parseDisplayProbe, agentTarget, paneTarget } from './chatMeta.js';
 // Re-export for any external consumer; the canonical home is now ./chatMeta.js.
 export { ROLES, parseContainerName, agentTarget };
@@ -419,6 +419,7 @@ export async function discoverManual(host, entries, cfg, opts = {}, deps = {}) {
   const stampFn = deps.stampCatalogActivity ?? stampCatalogActivity;
   const stampCwdFn = deps.stampCatalogCwd ?? stampCatalogCwd;
   const stampRestoreFn = deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd;
+  const clearRestoreFn = deps.clearCatalogRestoreCmd ?? clearCatalogRestoreCmd;
   const sessions = entries.map((e) => e.session).filter((s) => NAME_RE.test(s));
   const activeMap = {};
   // WARDEN-1422 rework: the probe's ANSWER is carried, not just its parse.
@@ -514,6 +515,11 @@ export async function discoverManual(host, entries, cfg, opts = {}, deps = {}) {
               if (rc) {
                 entry.restoreCmd = rc;
                 await stampRestoreFn(host, entry.session, rc);
+              } else if (isRestoreCmdClear(restoreCmd)) {
+                // WARDEN-2264: the program took its record back ('-'); only an
+                // answered probe gets here, so a dead probe keeps the command.
+                delete entry.restoreCmd;
+                await clearRestoreFn(host, entry.session);
               }
             }
           })
@@ -610,6 +616,10 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
                   if (rc) {
                     obj.restoreCmd = rc;
                     await (deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd)(host, obj.session, rc);
+                  } else if (isRestoreCmdClear(restoreCmd)) {
+                    // WARDEN-2264: explicit take-back ('-').
+                    delete obj.restoreCmd;
+                    await (deps.clearCatalogRestoreCmd ?? clearCatalogRestoreCmd)(host, obj.session);
                   }
                 }
               })
@@ -753,6 +763,10 @@ export async function discoverHost(host, cfg, deps = {}) {
             if (rc) {
               o.restoreCmd = rc;
               await (deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd)(LOCAL, o.session, rc);
+            } else if (isRestoreCmdClear(restoreCmd)) {
+              // WARDEN-2264: explicit take-back ('-').
+              delete o.restoreCmd;
+              await (deps.clearCatalogRestoreCmd ?? clearCatalogRestoreCmd)(LOCAL, o.session);
             }
           }
         })
