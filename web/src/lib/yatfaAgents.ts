@@ -20,6 +20,10 @@ export interface YatfaAgent {
   readonly role: string | null;
   readonly projectId: string | null;
   readonly projectName: string | null;
+  /** The agent's Docker container name (wire `container_name`) — the key a Docker chat is matched on (WARDEN-2278). */
+  readonly containerName: string | null;
+  /** The machine's NAME from the wire `host.name`; null when the agent carries no host. */
+  readonly hostName: string | null;
   readonly running: boolean;
   readonly waitingForPerson: boolean;
 }
@@ -76,6 +80,8 @@ function toAgent(raw: unknown): YatfaAgent | null {
     role: str(raw.role),
     projectId: str(raw.project_id),
     projectName: str(raw.project_name),
+    containerName: str(raw.container_name),
+    hostName: isRecord(raw.host) ? str(raw.host.name) : null,
     running: raw.running === true,
     waitingForPerson: raw.waiting_for_person === true,
   };
@@ -146,6 +152,8 @@ export interface YatfaAgentView {
   readonly role: string | null;
   readonly running: boolean;
   readonly waitingForPerson: boolean;
+  readonly containerName: string | null;
+  readonly hostName: string | null;
 }
 
 export interface YatfaProjectGroup {
@@ -169,7 +177,7 @@ const cmp = (a: string, b: string): number => {
 export function groupYatfaProjects(projects: readonly YatfaProject[]): YatfaProjectGroup[] {
   const groups = new Map<string, { id: string; name: string; agents: YatfaAgentView[] }>();
   const other: YatfaAgentView[] = [];
-  const view = (a: YatfaAgent): YatfaAgentView => ({ id: a.id, name: a.name, role: a.role, running: a.running, waitingForPerson: a.waitingForPerson });
+  const view = (a: YatfaAgent): YatfaAgentView => ({ id: a.id, name: a.name, role: a.role, running: a.running, waitingForPerson: a.waitingForPerson, containerName: a.containerName, hostName: a.hostName });
   for (const p of projects) {
     const touch = (id: string, name: string) => {
       let g = groups.get(id);
@@ -189,4 +197,38 @@ export function groupYatfaProjects(projects: readonly YatfaProject[]): YatfaProj
     .sort((a, b) => cmp(a.name, b.name) || cmp(a.id ?? '', b.id ?? ''));
   if (other.length > 0) out.push({ id: null, name: OTHER_PROJECT_NAME, agents: [...other].sort(byName) });
   return out;
+}
+
+/** The slice of a sidebar `Chat` the matcher reads — structural, so this file stays import-free. */
+export interface MatchableChat {
+  readonly id: string;
+  readonly key?: string;
+  readonly kind?: string;
+  readonly host: string;
+  readonly container?: string | null;
+}
+
+/**
+ * The Docker chat that IS this yatfa agent (WARDEN-2278), or null (WARDEN-2237
+ * §6.1: match on `container_name`, and on `host.name` only to break a tie).
+ *
+ * Candidates are `kind === 'yatfa'` chats whose `container` equals the agent's
+ * container name; running state is ignored (a stopped chat still opens). One
+ * candidate is the match. Several (the same container name on several machines)
+ * are narrowed by the agent's host name against the chat's host string,
+ * case-insensitively; exactly one left is the match. Anything else — no
+ * container name, no candidate, an unresolvable tie — is NO match: a wrong merge
+ * would open the wrong machine's terminal, so this never guesses.
+ */
+export function matchYatfaAgentToChat<C extends MatchableChat>(
+  agent: { readonly containerName: string | null; readonly hostName: string | null },
+  chats: readonly C[],
+): C | null {
+  if (agent.containerName === null) return null;
+  const candidates = chats.filter((c) => c.kind === 'yatfa' && c.container === agent.containerName);
+  if (candidates.length === 1) return candidates[0];
+  if (candidates.length === 0 || agent.hostName === null) return null;
+  const want = agent.hostName.toLowerCase();
+  const narrowed = candidates.filter((c) => typeof c.host === 'string' && c.host.toLowerCase() === want);
+  return narrowed.length === 1 ? narrowed[0] : null;
 }

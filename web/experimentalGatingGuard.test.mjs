@@ -83,7 +83,7 @@ test('pane: snippets, export and the file tools each read their own switch', () 
 test('sidebar: collections, notes, the git client and yatfa agents each read their own switch', () => {
   expectAll('components/ChatSidebar.tsx', [
     ['the four switches', /const \{ collections: collectionsOn, notes: notesOn, gitClient: gitClientOn, yatfaAgents: yatfaAgentsOn \} = useFeatures\(\)/],
-    ['yatfa agents section', /yatfaAgentsOn && <YatfaAgentsSection \/>/],
+    ['yatfa agents section', /yatfaAgentsOn && <YatfaAgentsSection /],
     ['open-collection id ignored when off', /const sidebarCollectionId = collectionsOn \? storedCollectionId : null/],
     ['notes fetch', /if \(!notesOn\) return;/],
     ['collections fetch', /if \(collectionsOn\) void fetchCollections\(\)/],
