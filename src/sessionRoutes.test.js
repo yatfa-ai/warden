@@ -458,6 +458,14 @@ describe('POST /api/respawn', () => {
     assert.deepEqual(ns[2], ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/tmp', 'bash']);
   });
 
+  it('WARDEN-2264: a chat whose restoreCmd was cleared respawns with no prompt argv', async () => {
+    const withCmd = tmuxChat('c1', { cmd: '', cwd: '/tmp', restoreCmd: 'claude --resume X' });
+    const { restoreCmd: _dropped, ...cleared } = withCmd;
+    chatsById.c1 = cleared;
+    assert.equal((await post('/api/respawn', { id: 'c1' })).status, 200);
+    assert.deepEqual(callsOf('new-session')[0], ['new-session', '-d', '-s', 'c1', '-x', '120', '-y', '32', '-c', '/tmp']);
+  });
+
   it('400s with the preflight error before touching tmux', async () => {
     chatsById.p = tmuxChat('p');
     preflightError = 'tmux is not installed on remote';

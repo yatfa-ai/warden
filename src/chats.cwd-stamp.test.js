@@ -54,7 +54,7 @@ describe('parseDisplayProbe (tab / legacy / blank shapes)', () => {
 });
 
 describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
-  let stampCatalogCwd, stampCatalogActivity, stampCatalogRestoreCmd, mutateCatalog;
+  let stampCatalogCwd, stampCatalogActivity, stampCatalogRestoreCmd, clearCatalogRestoreCmd, normalizeRestoreCmd, isRestoreCmdClear, mutateCatalog;
   let discoverManual, discoverAll, discoverHost;
   let originalHome, tempHome, catPath;
 
@@ -68,7 +68,7 @@ describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
     process.env.HOME = tempHome;
     fs.mkdirSync(path.join(tempHome, '.yatfa-warden'), { recursive: true });
     catPath = path.join(tempHome, '.yatfa-warden', 'chats.json');
-    ({ stampCatalogCwd, stampCatalogActivity, stampCatalogRestoreCmd, mutateCatalog } = await import('./config.js'));
+    ({ stampCatalogCwd, stampCatalogActivity, stampCatalogRestoreCmd, clearCatalogRestoreCmd, normalizeRestoreCmd, isRestoreCmdClear, mutateCatalog } = await import('./config.js'));
     ({ discoverManual, discoverAll, discoverHost } = await import('./chats.js'));
   });
   after(() => {
@@ -434,6 +434,92 @@ describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
     });
     assert.ok(!('restoreCmd' in none[0]));
   });
+  });
+
+  describe('restoreCmd clear sentinel (WARDEN-2264)', () => {
+    const probe = (cmd) => `/tmp/x${TAB}${SECS}${TAB}${cmd}\n`;
+    const localDeps = (stdout, ok = true) => ({
+      runLocalTmux: async () => (ok ? { ok: true, stdout } : { ok: false, stdout: '' }),
+      localAliveSessions: async () => ({ ok: true, alive: new Set(['s']) }),
+      discover: async () => ({ ok: true, chats: [] }),
+    });
+
+    it('normalizeRestoreCmd("-") is null; isRestoreCmdClear is true only for the lone word', () => {
+      assert.strictEqual(normalizeRestoreCmd('-'), null);
+      assert.strictEqual(normalizeRestoreCmd(' - '), null);
+      assert.strictEqual(isRestoreCmdClear('-'), true);
+      assert.strictEqual(isRestoreCmdClear(' - '), true);
+      for (const no of ['', '   ', '--', 'x', '- x', null, undefined, 42]) assert.strictEqual(isRestoreCmdClear(no), false, String(no));
+      assert.strictEqual(normalizeRestoreCmd('--'), '--', 'only the single word is the sentinel');
+    });
+
+    it('stampCatalogRestoreCmd never stores the sentinel', async () => {
+      seed([entry('s', { restoreCmd: 'keep' })]);
+      assert.strictEqual(await stampCatalogRestoreCmd('(local)', 's', '-'), false);
+      assert.strictEqual(readCatalog()[0].restoreCmd, 'keep');
+    });
+
+    it('clearCatalogRestoreCmd removes only the field; absent entry or no field -> false, no write', async () => {
+      seed([entry('s', { restoreCmd: 'x', cwd: '/c', lastActivity: 5 }), entry('t', { restoreCmd: 'other' })]);
+      assert.strictEqual(await clearCatalogRestoreCmd('(local)', 's'), true);
+      const cat = readCatalog();
+      assert.deepStrictEqual(cat[0], entry('s', { cwd: '/c', lastActivity: 5 }));
+      assert.strictEqual(cat[1].restoreCmd, 'other');
+      const before = fs.readFileSync(catPath, 'utf8');
+      assert.strictEqual(await clearCatalogRestoreCmd('(local)', 's'), false, 'already none');
+      assert.strictEqual(await clearCatalogRestoreCmd('(local)', 'ghost'), false, 'absent entry');
+      assert.strictEqual(fs.readFileSync(catPath, 'utf8'), before);
+    });
+
+    it('discoverHost local: probe "-" clears catalog + returned chat; blank keeps; dead probe keeps', async () => {
+      seed([entry('s', { restoreCmd: 'claude --resume X' })]);
+      await discoverHost('(local)', {}, localDeps(probe('')));
+      assert.strictEqual(readCatalog()[0].restoreCmd, 'claude --resume X', 'blank never clears');
+      await discoverHost('(local)', {}, localDeps('', false));
+      assert.strictEqual(readCatalog()[0].restoreCmd, 'claude --resume X', 'dead probe keeps');
+      const { chats } = await discoverHost('(local)', {}, localDeps(probe('-')));
+      assert.ok(!('restoreCmd' in chats[0]), 'returned chat lost it');
+      assert.ok(!('restoreCmd' in readCatalog()[0]), 'catalog entry lost it');
+      assert.strictEqual(readCatalog()[0].cwd, '/tmp/x', 'other fields still stamped');
+    });
+
+    it('discoverHost local: invalid values (multiline, tabbed, over-long) neither store nor clear', async () => {
+      seed([entry('s', { restoreCmd: 'keep' })]);
+      for (const bad of [`a${TAB}b`, 'a\nb', 'x'.repeat(4097)]) {
+        await discoverHost('(local)', {}, localDeps(`/tmp/x${TAB}${SECS}${TAB}${bad}\n`));
+        assert.strictEqual(readCatalog()[0].restoreCmd, 'keep');
+      }
+    });
+
+    it('discoverAll (non-lean): probe "-" clears; blank keeps', async () => {
+      seed([entry('s', { restoreCmd: 'claude --resume X' })]);
+      const run = async (cmd) => discoverAll([], {}, {}, { ...localDeps(probe(cmd)), loadCatalog: async () => readCatalog() });
+      let { chats } = await run('');
+      assert.strictEqual(chats[0].restoreCmd, 'claude --resume X');
+      ({ chats } = await run('-'));
+      assert.ok(!('restoreCmd' in chats[0]));
+      assert.ok(!('restoreCmd' in readCatalog()[0]));
+    });
+
+    it('discoverManual (remote): probe "-" deletes from the entry and calls clear; blank / dead probe do not', async () => {
+      const clears = [];
+      const mk = (stdout, ok = true) => ({
+        runWithPool: async () => ({ ok: true, stdout: '1 sess-a\n' }),
+        run: async () => ({ ok, stdout }),
+        stampCatalogActivity: async () => {}, stampCatalogCwd: async () => {},
+        stampCatalogRestoreCmd: async () => { throw new Error('must not stamp'); },
+        clearCatalogRestoreCmd: async (...a) => { clears.push(a); },
+      });
+      const ents = () => [{ host: 'prod', session: 'sess-a', name: 'A', cmd: 'claude', restoreCmd: 'claude --resume X' }];
+      const blank = await discoverManual('prod', ents(), {}, {}, mk(probe('')));
+      const dead = await discoverManual('prod', ents(), {}, {}, mk('', false));
+      assert.strictEqual(blank[0].restoreCmd, 'claude --resume X');
+      assert.strictEqual(dead[0].restoreCmd, 'claude --resume X');
+      assert.deepStrictEqual(clears, []);
+      const cleared = await discoverManual('prod', ents(), {}, {}, mk(probe('-')));
+      assert.ok(!('restoreCmd' in cleared[0]));
+      assert.deepStrictEqual(clears, [['prod', 'sess-a']]);
+    });
   });
 
   describe('privacy fence', () => {

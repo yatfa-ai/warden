@@ -221,13 +221,31 @@ export async function stampCatalogCwd(host, session, cwd) {
 // RESTORE_CMD_MAX chars is stored (trimmed); anything else, a missing entry or
 // an identical value returns false. A blank NEVER clears: after a tmux server
 // restart a respawned shell has no option yet, and clearing there would erase
-// the command a later restore prompt needs (explicit clearing is a later slice).
+// the command a later restore prompt needs. WARDEN-2264: taking a recorded
+// command BACK is explicit — the option set to the single word RESTORE_CMD_CLEAR
+// ('-'). tmux prints the same for an unset and an empty option through a
+// display-message format, so a sentinel is the only way to say "forget it".
+// '-' is therefore never a storable command (normalizeRestoreCmd -> null).
 export const RESTORE_CMD_MAX = 4096;
+export const RESTORE_CMD_CLEAR = '-';
+export function isRestoreCmdClear(raw) {
+  return typeof raw === 'string' && raw.trim() === RESTORE_CMD_CLEAR;
+}
 export function normalizeRestoreCmd(restoreCmd) {
   if (typeof restoreCmd !== 'string') return null;
   const next = restoreCmd.trim();
-  if (!next || next.length > RESTORE_CMD_MAX || /[\r\n\t]/.test(next)) return null;
+  if (!next || next === RESTORE_CMD_CLEAR || next.length > RESTORE_CMD_MAX || /[\r\n\t]/.test(next)) return null;
   return next;
+}
+// WARDEN-2264: drop the stored restoreCmd of one entry. Returns false (and writes
+// nothing) when the entry is absent or carries none.
+export async function clearCatalogRestoreCmd(host, session) {
+  return !!(await mutateCatalog((catalog) => {
+    const entry = catalog.find((c) => sameCatalogEntry(c, host, session));
+    if (!entry || !('restoreCmd' in entry)) return undefined;
+    delete entry.restoreCmd;
+    return catalog;
+  }));
 }
 export async function stampCatalogRestoreCmd(host, session, restoreCmd) {
   const next = normalizeRestoreCmd(restoreCmd);
