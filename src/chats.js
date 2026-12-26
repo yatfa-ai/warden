@@ -615,7 +615,9 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
                   const rc = normalizeRestoreCmd(restoreCmd);
                   if (rc) {
                     obj.restoreCmd = rc;
-                    await (deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd)(host, obj.session, rc);
+                    // WARDEN-2272: stamping promotes a temporary shell to a saved
+                    // chat; mirror it on the in-flight object so this pass lists it.
+                    if (await (deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd)(host, obj.session, rc)) delete obj.temporary;
                   } else if (isRestoreCmdClear(restoreCmd)) {
                     // WARDEN-2264: explicit take-back ('-').
                     delete obj.restoreCmd;
@@ -762,7 +764,9 @@ export async function discoverHost(host, cfg, deps = {}) {
             const rc = normalizeRestoreCmd(restoreCmd);
             if (rc) {
               o.restoreCmd = rc;
-              await (deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd)(LOCAL, o.session, rc);
+              // WARDEN-2272: stamping promotes a temporary shell to a saved chat;
+              // mirror it on the in-flight object so this pass lists it.
+              if (await (deps.stampCatalogRestoreCmd ?? stampCatalogRestoreCmd)(LOCAL, o.session, rc)) delete o.temporary;
             } else if (isRestoreCmdClear(restoreCmd)) {
               // WARDEN-2264: explicit take-back ('-').
               delete o.restoreCmd;
