@@ -356,6 +356,7 @@ const SHIPPED_LABELS = [
   ['experimental', 'Attention', 'src/lib/experimentalFeatures.ts'],
   ['experimental', 'Claude session resume', 'src/lib/experimentalFeatures.ts'],
   ['experimental', 'Pane export', 'src/lib/experimentalFeatures.ts'],
+  ['experimental', 'yatfa agents', 'src/lib/experimentalFeatures.ts'],
   ['experimental', 'Git client', 'src/lib/experimentalFeatures.ts'],
   ['experimental', 'Collections', 'src/lib/experimentalFeatures.ts'],
   ['experimental', 'Tags', 'src/lib/experimentalFeatures.ts'],

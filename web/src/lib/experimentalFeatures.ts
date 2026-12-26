@@ -24,6 +24,7 @@ export type FeatureId =
   | 'attention'
   | 'claudeResume'
   | 'paneExport'
+  | 'yatfaAgents'
   | 'gitClient'
   | 'collections'
   | 'tags'
@@ -65,6 +66,7 @@ export const FEATURES: readonly FeatureMeta[] = [
   { id: 'attention', group: 'not-core', label: 'Attention', description: 'The needs-attention badge, return banner, watched chats, attention thresholds, and desktop and webhook alerts.' },
   { id: 'claudeResume', group: 'not-core', label: 'Claude session resume', description: 'Browse and resume saved Claude Code sessions, including them in global search.' },
   { id: 'paneExport', group: 'not-core', label: 'Pane export', description: 'Download a pane’s content as a text file.' },
+  { id: 'yatfaAgents', group: 'not-core', label: 'yatfa agents', description: 'Connect Warden to your yatfa account so your agents appear without SSH.' },
   { id: 'gitClient', group: 'not-working', label: 'Git client', description: 'Source control in the sidebar: status, commits, stashes, branches and diffs.' },
   { id: 'collections', group: 'not-working', label: 'Collections', description: 'Named groups of agents, shown in the sidebar.' },
   { id: 'tags', group: 'not-working', label: 'Tags', description: 'Labels on sessions, for organising them.' },

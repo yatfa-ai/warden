@@ -12,7 +12,7 @@ import express from 'express';
 // read-modify-write critical section) moved to src/sessionRoutes.js (WARDEN-1868).
 // Only the plain config load/save remain here; `saveCatalog` stays out of scope
 // exactly as before, and the catalog-write invariant now lives where the writes do.
-import { load, save } from './config.js';
+import { load, save, dir as configDir } from './config.js';
 import { afterSave } from './config-schema.js';
 // WARDEN-1116 — THE telemetry consent authority (pure, dependency-free CJS shared
 // by the server and the Electron main process; see src/telemetry-consent.cjs).
@@ -76,6 +76,10 @@ import { createSweepSupervisor } from './sweepSupervisor.js';
 import { loopMonitor } from './loop-monitor.js';
 import { createLoopWiring } from './loopWiring.js';
 import { isFeatureOn } from './experimental.js';
+import { createYatfaRouter } from './yatfaRoutes.js';
+import { createYatfaConnection } from './yatfaConnection.js';
+import { createYatfaCredentialStore } from './yatfaCredentialStore.js';
+import { createIpcCipher } from './yatfaCipherBridge.js';
 export { runGit, gitCwd, parseInProgressDetail, stripCommitSubject, diffNoIndex, getLocalGitDiff } from './gitRoutes.js';
 export { parseSearchLine, parseSearchOutput, buildSearchScript, streamBoundedSearchResult, searchLocalRawResult } from './workspaceSearch.js';
 // WARDEN-1548: the Claude-session search + transcript-delivery helpers live in claudeSessions.js;
@@ -324,6 +328,28 @@ app.delete('/api/sessions/:id', async (req, res) => {
 });
 
 app.use(createHostsRouter({ cfg, local: LOCAL }));
+
+// WARDEN-2256 — the yatfa connection manager behind the gated /api/yatfa routes.
+// Built EAGERLY on purpose: Electron main pushes the keychain-cipher status once
+// when it forks this server and Node buffers it until a listener exists, so the
+// IPC cipher must be listening from boot. Construction does no I/O, polling or
+// network; nothing talks to yatfa until a route is hit with the `yatfaAgents`
+// switch on. A standalone server has no IPC channel -> cipher unavailable ->
+// the store's 0600 file fallback.
+const yatfaManager = createYatfaConnection({
+  store: createYatfaCredentialStore({
+    file: path.join(configDir, 'yatfa-credential.json'),
+    cipher: createIpcCipher({
+      send: typeof process.send === 'function' ? (m) => process.send(m) : undefined,
+      // Only a forked child has an IPC channel; the standalone server registers
+      // no `message` listener at all (src/server-suspend-arm.test.js pins that).
+      onMessage: typeof process.send === 'function'
+        ? (fn) => { process.on('message', fn); return () => process.off('message', fn); }
+        : undefined,
+    }),
+  }),
+});
+app.use(createYatfaRouter({ cfg, manager: yatfaManager }));
 
 // WARDEN-1868 — hoisted from the createConfigRouter call below so BOTH mounts hand
 // afterSave the identical five dependencies: the settings routes (WARDEN-1810) and

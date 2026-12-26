@@ -22,7 +22,7 @@ describe('experimental feature registry', () => {
     const notWorking = EXPERIMENTAL_FEATURES.filter((f) => f.group === GROUP_NOT_WORKING).map((f) => f.id);
     assert.deepEqual(notCore, [
       'observer', 'fleetHealth', 'tokenBudget', 'crossAgentDiff', 'snippets', 'patterns',
-      'attention', 'claudeResume', 'paneExport',
+      'attention', 'claudeResume', 'paneExport', 'yatfaAgents',
     ]);
     assert.deepEqual(notWorking, ['gitClient', 'collections', 'tags', 'pins', 'notes', 'fileTools']);
     assert.equal(notCore.length + notWorking.length, EXPERIMENTAL_FEATURES.length, 'no feature outside a group');

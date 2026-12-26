@@ -32,6 +32,7 @@ export const EXPERIMENTAL_FEATURES = [
   { id: 'attention', group: GROUP_NOT_CORE },
   { id: 'claudeResume', group: GROUP_NOT_CORE },
   { id: 'paneExport', group: GROUP_NOT_CORE },
+  { id: 'yatfaAgents', group: GROUP_NOT_CORE },
   // Off by default, wanted but not working yet.
   { id: 'gitClient', group: GROUP_NOT_WORKING },
   { id: 'collections', group: GROUP_NOT_WORKING },
