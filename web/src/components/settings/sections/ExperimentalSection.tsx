@@ -15,6 +15,7 @@ import { appConfigQueryKey, type AppConfig } from '@/lib/appConfigQuery';
 import { appConfigQueryFn, useFeatures } from '@/lib/appConfigHooks';
 import { FEATURES, FEATURE_GROUPS, type FeatureId } from '@/lib/experimentalFeatures';
 import { SettingsSection } from '../SettingsSection';
+import { YatfaConnectionPanel } from '../YatfaConnectionPanel';
 import { featureSwitchBody, withFeatureSwitched } from '../experimentalSwitch';
 
 // A feature that owns a Settings section says where its settings appear once on.
@@ -24,6 +25,7 @@ const OWN_SETTINGS: Partial<Record<FeatureId, string>> = {
   tokenBudget: 'Its settings appear under Token budget.',
   snippets: 'Its library appears under Instruction snippets.',
   patterns: 'Its rules appear under Watch patterns.',
+  yatfaAgents: 'Its connection appears just below.',
 };
 
 export function ExperimentalSection({ hidden }: { hidden: boolean }) {
@@ -81,6 +83,7 @@ export function ExperimentalSection({ hidden }: { hidden: boolean }) {
                 {f.description}
                 {features[f.id] && OWN_SETTINGS[f.id] ? ` ${OWN_SETTINGS[f.id]}` : ''}
               </p>
+              {f.id === 'yatfaAgents' && features.yatfaAgents && <YatfaConnectionPanel />}
             </div>
           ))}
         </div>
