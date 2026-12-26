@@ -13,7 +13,7 @@ const { code } = await transformWithOxc(readFileSync(srcPath, 'utf8'), srcPath, 
 const tmpDir = mkdtempSync(join(tmpdir(), 'warden-yatfa-view-test-'));
 const tmpFile = join(tmpDir, 'yatfaConnectionView.mjs');
 writeFileSync(tmpFile, code);
-const { buildYatfaView, canOpenApproval, secondsLeft, storageLine, STORAGE_LINES } = await import(tmpFile);
+const { buildYatfaView, canOpenApproval, secondsLeft, storageLine, STORAGE_LINES, statusReplyAction, FEATURE_OFF_RETRIES } = await import(tmpFile);
 rmSync(tmpDir, { recursive: true, force: true });
 
 const ORIGIN = 'https://yatfa.example.com';
@@ -166,4 +166,26 @@ test('the panel polls only while awaiting, stops on cleanup, and logs/telemeters
   assert.match(src, /clearInterval\(poll\)/);
   assert.doesNotMatch(src, /console\./);
   assert.doesNotMatch(src, /telemetry|\btrack\(|recordFeature/i);
+});
+
+test('feature_off is retried while the switch may still be saving, then hides the panel', () => {
+  const off = { ok: false, status: 404, error: 'feature_off' };
+  for (let used = 0; used < FEATURE_OFF_RETRIES; used++) assert.equal(statusReplyAction(off, used), 'retry');
+  assert.equal(statusReplyAction(off, FEATURE_OFF_RETRIES), 'off');
+});
+
+test('a status payload shows; a network failure or other error leaves things alone', () => {
+  assert.equal(statusReplyAction({ ok: true, status: 200 }, 0), 'show');
+  assert.equal(statusReplyAction({ ok: true, status: 200 }, FEATURE_OFF_RETRIES), 'show');
+  assert.equal(statusReplyAction(null, 0), 'ignore');
+  assert.equal(statusReplyAction({ ok: false, status: 500, error: 'boom' }, 0), 'ignore');
+  assert.equal(statusReplyAction({ ok: false, status: 404, error: 'not_found' }, 0), 'ignore');
+});
+
+test('the panel retries feature_off, clears status and gates polling on it, and cancels the retry on unmount', () => {
+  const src = read('src/components/settings/YatfaConnectionPanel.tsx').replace(/^\s*\/\/.*$/gm, '');
+  assert.match(src, /statusReplyAction\(/);
+  assert.match(src, /const polling = !off && view\?\.shouldPoll === true;/);
+  assert.match(src, /setOff\(true\);\s*setStatus\(null\);/);
+  assert.match(src, /clearTimeout\(retryTimer\.current\)/);
 });

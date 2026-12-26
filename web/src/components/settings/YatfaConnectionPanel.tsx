@@ -14,7 +14,9 @@ import { Label } from '@/components/ui/label';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { openExternalUrl } from '@/lib/electron';
 import { readListBody } from '@/lib/api';
-import { buildYatfaView, canOpenApproval, type YatfaStatus } from './yatfaConnectionView';
+import {
+  buildYatfaView, canOpenApproval, statusReplyAction, FEATURE_OFF_RETRY_MS, type YatfaStatus,
+} from './yatfaConnectionView';
 
 const POLL_MS = 3000;
 
@@ -48,23 +50,43 @@ export function YatfaConnectionPanel() {
   const [now, setNow] = useState(() => Date.now());
   const alive = useRef(true);
   const opened = useRef<string | null>(null); // the code whose approval link was already opened
+  const offRetries = useRef(0); // consecutive feature_off replies
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; };
+    return () => {
+      alive.current = false;
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    };
   }, []);
 
+  // feature_off is "not yet" right after the switch is turned on (this panel mounts
+  // from the optimistic config cache, before the PUT that saves it has landed), so
+  // it is retried a few times; only a persistent feature_off hides the panel, and
+  // then the status is cleared so polling stops.
   const refresh = useCallback(async () => {
     const r = await call('GET', 'status');
-    if (!alive.current || !r) return;
-    if (r.status === 404 && r.body.error === 'feature_off') { setOff(true); return; }
-    if (r.ok) { setOff(false); setStatus(r.body as YatfaStatus); }
+    if (!alive.current) return;
+    const action = statusReplyAction(r && { ok: r.ok, status: r.status, error: r.body.error }, offRetries.current);
+    if (action === 'retry') {
+      offRetries.current += 1;
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+      retryTimer.current = setTimeout(() => { void refresh(); }, FEATURE_OFF_RETRY_MS);
+    } else if (action === 'off') {
+      setOff(true);
+      setStatus(null);
+    } else if (action === 'show' && r) {
+      offRetries.current = 0;
+      setOff(false);
+      setStatus(r.body as YatfaStatus);
+    }
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
   const view = status ? buildYatfaView(status, now) : null;
-  const polling = view?.shouldPoll === true;
+  const polling = !off && view?.shouldPoll === true;
 
   // Poll ONLY while awaiting approval; the cleanup stops it on any other state and on unmount.
   useEffect(() => {
@@ -94,7 +116,7 @@ export function YatfaConnectionPanel() {
     setNotice(null);
     const r = await call('POST', 'connect', { address });
     if (!alive.current) return;
-    if (r?.status === 404 && r.body.error === 'feature_off') { setOff(true); return; }
+    if (r?.status === 404 && r.body.error === 'feature_off') { setOff(true); setStatus(null); return; }
     if (!r?.ok) setNotice(messageOf(r, 'Could not reach Warden to start connecting.'));
     else setAddress('');
     await refresh();

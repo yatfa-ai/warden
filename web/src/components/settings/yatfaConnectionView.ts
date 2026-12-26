@@ -163,3 +163,33 @@ export function buildYatfaView(status: YatfaStatus | null | undefined, nowMs: nu
     shouldPoll: awaiting,
   };
 }
+
+// ---- What to do with a reply to GET /api/yatfa/status ----------------------------
+//
+// The server reads the switch per request, so right after the person turns it ON
+// the panel (mounted from the optimistic config cache) can ask before the PUT that
+// saves the switch has landed and be told `feature_off`. That reply is "not yet",
+// not "never": retry a few times before concluding the switch is really off.
+
+/** How many times a feature_off reply is retried before the panel hides itself. */
+export const FEATURE_OFF_RETRIES = 4;
+/** Wait between those retries, in ms. */
+export const FEATURE_OFF_RETRY_MS = 700;
+
+export type StatusReplyAction = 'show' | 'retry' | 'off' | 'ignore';
+
+/**
+ * `show`: the reply is a status payload, draw it. `retry`: feature_off but retries
+ * remain, ask again shortly. `off`: feature_off persists, clear the status and stop
+ * polling. `ignore`: no reply or some other failure, leave things as they are.
+ */
+export function statusReplyAction(
+  reply: { ok: boolean; status: number; error?: unknown } | null | undefined,
+  retriesUsed: number,
+): StatusReplyAction {
+  if (!reply) return 'ignore';
+  if (reply.status === 404 && reply.error === 'feature_off') {
+    return retriesUsed < FEATURE_OFF_RETRIES ? 'retry' : 'off';
+  }
+  return reply.ok ? 'show' : 'ignore';
+}
