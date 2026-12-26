@@ -13,7 +13,14 @@
 // rc-file PATH entries such as ~/.local/bin/claude are visible — the same reason
 // resolveClaudeCmd exists. Whatever the answer, and whatever the command does,
 // the script ends in `exec "${SHELL:-sh}"`, leaving an ordinary shell.
+//
+// WARDEN-2276: `tmux new-session -c <dir>` with a missing directory does NOT
+// fail — the pane starts in the home directory and tmux exits 0. So the chat's
+// recorded folder ($2, optional) is checked here: when it is set but no longer a
+// directory, the prompt says so and names where the shell actually started,
+// before asking. $2 is a positional parameter like $1, never script text.
 export const RESTORE_PROMPT_SCRIPT = [
+  'if [ -n "$2" ] && [ ! -d "$2" ]; then printf \'Its folder is gone:\\n  %s\\nThis shell started in:\\n  %s\\n\' "$2" "$(pwd)"; fi',
   'printf \'This chat was running:\\n  %s\\nRun it? [y/N] \' "$1"',
   'IFS= read -r answer',
   'case "$answer" in',
@@ -23,7 +30,11 @@ export const RESTORE_PROMPT_SCRIPT = [
 ].join('\n');
 
 // Pure: the argv tmux launches in place of the default shell. argv[4] is the
-// restoreCmd, verbatim.
-export function buildRestorePromptArgv(restoreCmd) {
-  return ['sh', '-c', RESTORE_PROMPT_SCRIPT, 'warden-restore', restoreCmd];
+// restoreCmd, verbatim; argv[5] (only when a non-empty cwd is given) is the
+// chat's recorded folder, verbatim. Legacy records without a cwd get the
+// five-element argv and no folder notice.
+export function buildRestorePromptArgv(restoreCmd, cwd) {
+  const argv = ['sh', '-c', RESTORE_PROMPT_SCRIPT, 'warden-restore', restoreCmd];
+  if (typeof cwd === 'string' && cwd) argv.push(cwd);
+  return argv;
 }

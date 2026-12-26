@@ -320,7 +320,7 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
     // path (winsession.js has no `sh`) respawn exactly as before.
     const restoreCmd = chat.cmd === '' && !(chat.host === LOCAL && isNativeLocal())
       ? normalizeRestoreCmd(chat.restoreCmd) : null;
-    if (restoreCmd) spawnChat.argv = buildRestorePromptArgv(restoreCmd);
+    if (restoreCmd) spawnChat.argv = buildRestorePromptArgv(restoreCmd, chat.cwd);
     try { await spawnTmux(spawnChat); }
     catch (e) { return { status: 500, error: e.message }; }
     // `new-session -d` returns ok even when the inner command fails to start, so

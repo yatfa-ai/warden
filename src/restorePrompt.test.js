@@ -1,5 +1,6 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { buildRestorePromptArgv, RESTORE_PROMPT_SCRIPT } from './restorePrompt.js';
 import { spawn } from './tmux.js';
@@ -9,6 +10,7 @@ import { pollUntil } from './testWait.js';
 // WARDEN-2242 — restore asks, never silently runs.
 
 const NASTY = `echo 'a' "b" $(touch /tmp/pwn) ; ls && echo \`id\` | cat`;
+const NASTY_CWD = `/nonexistent/it's "x" $(touch /tmp/pwn2) ; ls && echo \`id\``;
 
 describe('buildRestorePromptArgv', () => {
   it('carries restoreCmd verbatim as the single positional parameter, never in the script text', () => {
@@ -19,6 +21,18 @@ describe('buildRestorePromptArgv', () => {
     assert.equal(argv[3], 'warden-restore');
     assert.equal(argv[4], NASTY);
     assert.ok(!argv[2].includes('touch /tmp/pwn'), 'script text is fixed');
+  });
+
+  it('carries the recorded folder verbatim as $2, never in the script text; no cwd keeps the 5-element argv', () => {
+    const argv = buildRestorePromptArgv(NASTY, NASTY_CWD);
+    assert.equal(argv.length, 6);
+    assert.equal(argv[2], RESTORE_PROMPT_SCRIPT);
+    assert.equal(argv[4], NASTY);
+    assert.equal(argv[5], NASTY_CWD);
+    assert.ok(!argv[2].includes('pwn2'), 'script text is fixed');
+    assert.equal(buildRestorePromptArgv(NASTY).length, 5);
+    assert.equal(buildRestorePromptArgv(NASTY, '').length, 5);
+    assert.equal(buildRestorePromptArgv(NASTY, undefined).length, 5);
   });
 
   it('the script always ends in exec of the user shell', () => {
@@ -62,10 +76,10 @@ describe('restore prompt (real local tmux)', { skip: !tmuxPresent && 'tmux not i
 
   // Concurrent tmux-spawning test files can lose a server-start race
   // (WARDEN-1592): retry until the session is really there.
-  async function start(name) {
+  async function start(name, cwd = '/tmp') {
     const session = `warden-test-restore-${name}-${tag}`;
     sessions.push(session);
-    const chat = { host: '(local)', session, cwd: '/tmp', cmd: '', argv: buildRestorePromptArgv('echo RESTORED-OK') };
+    const chat = { host: '(local)', session, cwd, cmd: '', argv: buildRestorePromptArgv('echo RESTORED-OK', cwd) };
     for (let i = 0; i < 10; i++) {
       try { await spawn(chat, {}); } catch { /* retry */ }
       if ((await runLocalTmux(['has-session', '-t', session])).ok) return session;
@@ -91,5 +105,34 @@ describe('restore prompt (real local tmux)', { skip: !tmuxPresent && 'tmux not i
     await pollUntil(async () => /Run it\? \[y\/N\]/.test(await pane(yes)), { what: 'the prompt', timeout: 8000 });
     await type(yes, 'y', 'Enter');
     await pollUntil(async () => (await pane(yes)).split('\n').some((l) => l.trim() === 'RESTORED-OK'), { what: 'RESTORED-OK output', timeout: 8000 });
+  });
+
+  it('WARDEN-2276: a missing recorded folder is named, with where the shell started, before the unchanged prompt; command not run', async () => {
+    const gone = `/nonexistent/warden-2276-${tag}`;
+    const s = await start('gone', gone);
+    await pollUntil(async () => /Run it\? \[y\/N\]/.test(await pane(s)), { what: 'the prompt', timeout: 8000 });
+    const out = await pane(s);
+    assert.match(out, /Its folder is gone:\n\s+\/nonexistent\/warden-2276-/);
+    assert.ok(out.includes(gone), 'names the missing path');
+    assert.match(out, /This shell started in:\n\s+\//);
+    assert.ok(out.indexOf('Its folder is gone') < out.indexOf('This chat was running'), 'notice precedes the question');
+    assert.ok(!out.split('\n').some((l) => l.trim() === 'RESTORED-OK'), 'the command has not run');
+  });
+
+  it('WARDEN-2276: an existing folder prints no folder notice', async () => {
+    const s = await start('there', '/tmp');
+    await pollUntil(async () => /Run it\? \[y\/N\]/.test(await pane(s)), { what: 'the prompt', timeout: 8000 });
+    const out = await pane(s);
+    assert.ok(!/Its folder is gone|This shell started in/.test(out));
+    assert.match(out, /^This chat was running:/m);
+  });
+
+  it('WARDEN-2276: a hostile folder path executes nothing', async () => {
+    const marker = `/tmp/pwn2-${tag}`;
+    const hostile = `/nonexistent/$(touch ${marker}) ; touch ${marker}`;
+    const s = await start('hostile', hostile);
+    await pollUntil(async () => /Run it\? \[y\/N\]/.test(await pane(s)), { what: 'the prompt', timeout: 8000 });
+    assert.ok((await pane(s)).includes('Its folder is gone'));
+    assert.ok(!fs.existsSync(marker), 'hostile cwd stayed inert');
   });
 });
