@@ -83,7 +83,7 @@ fs.chmodSync(claudeSpaced, 0o755);
 process.env.CLAUDE_CODE_EXECPATH = claudeStub;
 
 const { createSessionRouter } = await import('./sessionRoutes.js');
-const { loadCatalog, saveCatalog } = await import('./config.js');
+const { loadCatalog, saveCatalog, stampCatalogCwd } = await import('./config.js');
 const { readEvents } = await import('./activity.js');
 const { buildRestorePromptArgv } = await import('./restorePrompt.js');
 
@@ -279,6 +279,19 @@ describe('POST /api/save-session', () => {
     [e] = await loadCatalog();
     assert.equal(e.name, 'Mine');
     assert.ok(!('nameAuto' in e), 'an owner rename wins and clears the auto flag');
+  });
+
+  it('a rename after a discovery backfill drops nameAuto and the owner name sticks (WARDEN-2258)', async () => {
+    await saveCatalog([{ kind: 'tmux', host: LOCAL, session: 'shell-eeeeee', name: 'shell-eeeeee', cmd: '' }]);
+    assert.equal(await stampCatalogCwd(LOCAL, 'shell-eeeeee', '/home/u/repo'), true);
+    let [e] = await loadCatalog();
+    assert.deepEqual([e.name, e.nameAuto], ['repo', true]);
+    const rn = await post('/api/rename', { session: 'shell-eeeeee', name: 'Mine' });
+    assert.equal(rn.status, 200);
+    await stampCatalogCwd(LOCAL, 'shell-eeeeee', '/home/u/elsewhere');
+    [e] = await loadCatalog();
+    assert.equal(e.name, 'Mine');
+    assert.ok(!('nameAuto' in e));
   });
 
   it('an entry with no cwd keeps its name and gets no nameAuto (WARDEN-2254)', async () => {

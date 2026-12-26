@@ -184,17 +184,34 @@ export async function stampCatalogActivity(host, session, lastActivity) {
 // /api/respawn later rebuilds a lost session with `-c <cwd>`. Observation
 // intentionally OVERWRITES the stored value (the chat comes back where it last
 // was). Serialized + re-read through mutateCatalog (WARDEN-991), never a
-// snapshot write. Returns true iff the catalog was updated; false for a
-// blank/non-string cwd, a missing entry, or an identical value.
+// snapshot write. Also backfills a folder-based default name onto a saved shell
+// still named after its tmux id (WARDEN-2258, see below). Returns true iff the
+// catalog was updated (cwd or name); false for a blank/non-string cwd, a missing
+// entry, or nothing to change.
 export async function stampCatalogCwd(host, session, cwd) {
   if (typeof cwd !== 'string' || !cwd.trim()) return false;
   const next = cwd.trim();
   return !!(await mutateCatalog((catalog) => {
     const entry = catalog.find((c) => sameCatalogEntry(c, host, session));
     if (!entry) return undefined;
-    if (entry.cwd === next) return undefined;
-    entry.cwd = next;
-    return catalog;
+    let changed = false;
+    if (entry.cwd !== next) { entry.cwd = next; changed = true; }
+    // WARDEN-2258 backfill: a SAVED tmux shell still named after its session id
+    // (saved before WARDEN-2254, or saved with no cwd known) gets the folder-based
+    // default now that its folder is known. Evaluated BEFORE any early return so a
+    // chat whose cwd was stamped earlier but whose name is still generated is named
+    // on the next discovery pass. Never touches temporary (named at save time) or
+    // user-named entries; a name that was given (auto or not) is not renamed again.
+    if (!entry.temporary && entry.kind === 'tmux' && (!entry.name || entry.name === entry.session)) {
+      const others = catalog.filter((c) => c !== entry);
+      const autoName = defaultChatName(others, entry.host || LOCAL, entry.cwd);
+      if (autoName && (autoName !== entry.name || entry.nameAuto !== true)) {
+        entry.name = autoName;
+        entry.nameAuto = true;
+        changed = true;
+      }
+    }
+    return changed ? catalog : undefined;
   }));
 }
 
