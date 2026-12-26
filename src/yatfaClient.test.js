@@ -11,6 +11,8 @@ import {
   awaitApproval,
   checkSession,
   disconnect,
+  fetchAgents,
+  AGENTS_PATH,
   MIN_POLL_INTERVAL_SECONDS,
   COMPUTER_NAME_MAX,
 } from './yatfaClient.js';
@@ -19,6 +21,7 @@ import {
   STAND_IN_TOKEN,
   STAND_IN_DEVICE_SECRET,
   STAND_IN_CONNECTION_ID,
+  STAND_IN_AGENTS_VERSION,
 } from './yatfaStandIn.js';
 
 async function standIn(t) {
@@ -557,5 +560,183 @@ describe('credential rules', () => {
       }
     }
     assert.equal(other.ledger.length, 0);
+  });
+});
+
+describe('fetchAgents (WARDEN-2262)', () => {
+  test('a fresh read normalizes both projects, keeps the empty one, and unknown liveness is not running', async (t) => {
+    const si = await standIn(t);
+    const r = await fetchAgents(si.origin, STAND_IN_TOKEN);
+    assert.equal(r.status, 'agents');
+    assert.equal(r.version, STAND_IN_AGENTS_VERSION);
+    assert.equal(r.projects.length, 2);
+    const [acme, zed] = r.projects;
+    assert.deepEqual([acme.name, acme.prefix], ['Acme', 'ACME']);
+    assert.deepEqual(acme.agents.map((a) => a.name), ['acme-worker-2', 'acme-planner']);
+    const [worker, planner] = acme.agents;
+    assert.deepEqual(worker.host, { id: 'bbbbbbbb-0000-4000-8000-000000000001', name: 'build-box' });
+    assert.equal(worker.running, true);
+    assert.equal(worker.liveness, 'alive');
+    assert.equal(planner.host, null);
+    assert.equal(planner.liveness, 'unknown');
+    assert.equal(planner.running, false);
+    assert.equal(planner.waiting_for_person, true);
+    assert.deepEqual(zed.agents, []);
+    assert.equal(zed.name, 'Zed');
+  });
+
+  test('the request is a GET to the agents path with the bearer and no body', async (t) => {
+    const si = await standIn(t);
+    await fetchAgents(si.origin, STAND_IN_TOKEN);
+    assert.equal(si.ledger.length, 1);
+    assert.equal(si.ledger[0].method, 'GET');
+    assert.equal(si.ledger[0].path, AGENTS_PATH);
+    assert.equal(si.ledger[0].authorization, `Bearer ${STAND_IN_TOKEN}`);
+  });
+
+  test('the version comes back as If-None-Match and a matching one is not_modified; a new version is fresh', async (t) => {
+    const si = await standIn(t);
+    const seen = [];
+    const fetchImpl = (url, init) => { seen.push(init.headers['if-none-match'] ?? null); return fetch(url, init); };
+    const first = await fetchAgents(si.origin, STAND_IN_TOKEN, { fetchImpl });
+    const second = await fetchAgents(si.origin, STAND_IN_TOKEN, { fetchImpl, etag: first.version });
+    assert.deepEqual(second, { status: 'not_modified' });
+    assert.deepEqual(seen, [null, `"${STAND_IN_AGENTS_VERSION}"`]);
+
+    si.script({ agents: { outcome: 'ok', version: 'v2' } });
+    const third = await fetchAgents(si.origin, STAND_IN_TOKEN, { fetchImpl, etag: first.version });
+    assert.equal(third.status, 'agents');
+    assert.equal(third.version, 'v2');
+  });
+
+  test('defensive normalization: drops nameless/idless agents, keeps unknown roles, coerces the rest', async (t) => {
+    const si = await standIn(t);
+    si.script({
+      agents: {
+        outcome: 'ok',
+        projects: [
+          {
+            id: 'p1', name: 'P', prefix: 'P',
+            agents: [
+              { id: 'a1', name: 'one', role: 'wizard', liveness: 'asleep', running: true, waiting_for_person: 'yes', host: 'nope' },
+              { id: 'a2', name: 'two', role: 'worker', liveness: 'gone', running: true, waiting_for_person: true, host: { id: 'h', name: 'box' } },
+              { name: 'no id' },
+              { id: 'a3' },
+              { id: 7, name: 'numeric id' },
+              'garbage',
+              null,
+            ],
+          },
+          { id: 'p2', name: 'Q', agents: 'not an array' },
+          { name: 'no project id', agents: [] },
+        ],
+      },
+    });
+    const r = await fetchAgents(si.origin, STAND_IN_TOKEN);
+    assert.equal(r.status, 'agents');
+    assert.deepEqual(r.projects.map((p) => p.id), ['p1', 'p2']);
+    const [one, two] = r.projects[0].agents;
+    assert.equal(r.projects[0].agents.length, 2);
+    assert.equal(one.role, 'wizard');
+    assert.equal(one.liveness, 'unknown');
+    assert.equal(one.running, false);
+    assert.equal(one.waiting_for_person, false);
+    assert.equal(one.host, null);
+    assert.equal(two.liveness, 'gone');
+    assert.equal(two.running, false);
+    assert.equal(two.waiting_for_person, true);
+    assert.deepEqual(two.host, { id: 'h', name: 'box' });
+    assert.deepEqual(r.projects[1].agents, []);
+  });
+
+  test('a body without a list of projects (or a version) is unexpected', async (t) => {
+    const si = await standIn(t);
+    si.script({ agents: { outcome: 'ok', projects: 'nope' } });
+    assert.equal((await fetchAgents(si.origin, STAND_IN_TOKEN)).status, 'unexpected');
+  });
+
+  test('401 invalid_token and disconnected -> forget', async (t) => {
+    const si = await standIn(t);
+    for (const outcome of ['invalid_token', 'disconnected']) {
+      si.script({ agents: { outcome } });
+      assert.deepEqual(await fetchAgents(si.origin, STAND_IN_TOKEN), { status: 'forget', reason: outcome });
+    }
+  });
+
+  test('401 with no bearer is unexpected, never forget', async (t) => {
+    const si = await standIn(t);
+    const r = await fetchAgents(si.origin, undefined);
+    assert.equal(r.status, 'unexpected');
+  });
+
+  test('403 access_ended -> plain message and keepCredential', async (t) => {
+    const si = await standIn(t);
+    si.script({ agents: { outcome: 'access_ended', reason: 'two_step_required' } });
+    const r = await fetchAgents(si.origin, STAND_IN_TOKEN);
+    assert.equal(r.status, 'access_ended');
+    assert.equal(r.reason, 'two_step_required');
+    assert.match(r.message, /two-step/);
+    assert.equal(r.keepCredential, true);
+  });
+
+  test('5xx and a network failure are unreachable, never forget', async (t) => {
+    const si = await standIn(t);
+    si.script({ agents: { outcome: 'server_error' } });
+    assert.equal((await fetchAgents(si.origin, STAND_IN_TOKEN)).status, 'unreachable');
+    const down = await fetchAgents(si.origin, STAND_IN_TOKEN, { fetchImpl: async () => { throw new Error('ECONNREFUSED'); } });
+    assert.equal(down.status, 'unreachable');
+    si.script({ agents: { outcome: 'hang' } });
+    const slow = await fetchAgents(si.origin, STAND_IN_TOKEN, { timeoutMs: 100 });
+    assert.equal(slow.status, 'unreachable');
+    assert.equal(slow.timedOut, true);
+  });
+
+  test('a 302 on the agents path is refused and neither the bearer nor a request reaches the other origin', async (t) => {
+    const si = await standIn(t);
+    const other = await standIn(t);
+    si.redirectTo = other.origin;
+    si.script({ agents: { outcome: 'redirect' } });
+    for (const etag of [undefined, STAND_IN_AGENTS_VERSION]) {
+      const r = await fetchAgents(si.origin, STAND_IN_TOKEN, { etag });
+      assert.equal(r.status, 'refused_redirect');
+      assert.ok(!JSON.stringify(r).includes(other.origin));
+    }
+    assert.equal(other.ledger.length, 0);
+    assert.equal(other.ledger.filter((e) => e.authorization).length, 0);
+  });
+
+  test('301/307 are refused redirects, and so is a 304 nobody asked for (no If-None-Match sent)', async (t) => {
+    for (const code of [301, 307, 304]) {
+      const r = await fetchAgents('http://127.0.0.1:1', STAND_IN_TOKEN, {
+        fetchImpl: async () => new Response(null, { status: code, headers: { location: 'http://evil.invalid/' } }),
+      });
+      assert.equal(r.status, 'refused_redirect', String(code));
+    }
+  });
+
+  test('the bearer is on the agents request and absent on connect and poll', async (t) => {
+    const si = await standIn(t);
+    await startConnect(si.origin, 'Ada', { token: STAND_IN_TOKEN });
+    await awaitApproval(si.origin, STAND_IN_DEVICE_SECRET, { token: STAND_IN_TOKEN, ...makeClock() });
+    await fetchAgents(si.origin, STAND_IN_TOKEN);
+    const byPath = Object.fromEntries(si.ledger.map((e) => [e.path, e.authorization]));
+    assert.equal(byPath['/warden/api/connect'], null);
+    assert.equal(byPath['/warden/api/connect/token'], null);
+    assert.equal(byPath[AGENTS_PATH], `Bearer ${STAND_IN_TOKEN}`);
+  });
+
+  test('the token appears in no result and no log call, success or failure', async (t) => {
+    const si = await standIn(t);
+    const { calls, log } = makeLog();
+    const results = [];
+    for (const outcome of ['ok', 'invalid_token', 'disconnected', 'access_ended', 'server_error']) {
+      si.script({ agents: { outcome, reason: 'account_inactive' } });
+      results.push(await fetchAgents(si.origin, STAND_IN_TOKEN, { log }));
+    }
+    results.push(await fetchAgents(si.origin, STAND_IN_TOKEN, { log, fetchImpl: async () => { throw new Error(`boom ${STAND_IN_TOKEN}`); } }));
+    assert.ok(calls.length > 0);
+    assert.ok(!JSON.stringify(results).includes(STAND_IN_TOKEN));
+    assert.ok(!JSON.stringify(calls).includes(STAND_IN_TOKEN));
+    assert.ok(!/authorization|bearer/i.test(JSON.stringify(calls)));
   });
 });

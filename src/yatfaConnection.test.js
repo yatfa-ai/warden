@@ -17,6 +17,7 @@ import {
   STAND_IN_TOKEN,
   STAND_IN_DEVICE_SECRET,
   STAND_IN_CONNECTION_ID,
+  STAND_IN_AGENTS_VERSION,
 } from './yatfaStandIn.js';
 
 function makeClock(start = 1_000_000) {
@@ -480,5 +481,159 @@ describe('credential rules', () => {
     }
     assert.ok(env.si.requests('GET', realClient.SESSION_PATH).length === 2);
     assert.equal(other.ledger.length, 0, 'nothing was sent to the redirect target');
+  });
+});
+
+describe('agents (WARDEN-2262)', () => {
+  const agentsReads = (env) => env.si.requests('GET', '/warden/api/agents');
+
+  test('no credential -> disconnected, nobody contacted', async (t) => {
+    const env = await setup(t);
+    const r = await env.conn.agents();
+    assert.equal(r.ok, false);
+    assert.equal(r.state, 'disconnected');
+    assert.equal(typeof r.message, 'string');
+    assert.equal(env.si.ledger.length, 0);
+  });
+
+  test('connected -> the normalized list and version; the second read sends the version and serves the cache on 304', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    const first = await env.conn.agents();
+    assert.equal(first.ok, true);
+    assert.equal(first.state, 'connected');
+    assert.equal(first.version, STAND_IN_AGENTS_VERSION);
+    assert.equal(first.projects.length, 2);
+    assert.equal(first.stale, undefined);
+
+    const second = await env.conn.agents();
+    assert.deepEqual(second, first);
+    const reads = agentsReads(env);
+    assert.equal(reads.length, 2);
+    assert.equal(reads[1].authorization, `Bearer ${STAND_IN_TOKEN}`);
+
+    // a changed version replaces the cache
+    env.si.script({ agents: { outcome: 'ok', version: 'v2', projects: [] } });
+    const third = await env.conn.agents();
+    assert.equal(third.version, 'v2');
+    assert.deepEqual(third.projects, []);
+  });
+
+  test('401 forget clears the store and the cache', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    await env.conn.agents();
+    env.si.script({ agents: { outcome: 'disconnected' } });
+    const r = await env.conn.agents();
+    assert.equal(r.ok, false);
+    assert.equal(r.state, 'disconnected');
+    assert.match(r.message, /disconnected/);
+    assert.equal((await env.store.load()).ok, false);
+    assert.equal((await env.conn.status()).state, 'disconnected');
+    assert.equal(r.projects, undefined);
+  });
+
+  test('access_ended keeps the credential, sets the state, returns the plain message and no list', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    await env.conn.agents();
+    env.si.script({ agents: { outcome: 'access_ended', reason: 'email_unconfirmed' } });
+    const r = await env.conn.agents();
+    assert.equal(r.ok, false);
+    assert.equal(r.state, 'access_ended');
+    assert.equal(r.reason, 'email_unconfirmed');
+    assert.match(r.message, /Confirm your email/);
+    assert.equal(r.projects, undefined);
+    assert.equal((await env.store.load()).ok, true);
+    assert.equal((await env.conn.status()).state, 'access_ended');
+  });
+
+  test('unreachable keeps the credential and serves the last good list as stale', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    const good = await env.conn.agents();
+    env.si.script({ agents: { outcome: 'server_error' } });
+    const r = await env.conn.agents();
+    assert.equal(r.ok, false);
+    assert.equal(r.unreachable, true);
+    assert.equal(r.stale, true);
+    assert.equal(r.state, 'connected');
+    assert.equal(r.version, good.version);
+    assert.deepEqual(r.projects, good.projects);
+    assert.equal((await env.store.load()).ok, true);
+  });
+
+  test('unreachable with no earlier list has no list and is not stale', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    env.si.script({ agents: { outcome: 'server_error' } });
+    const r = await env.conn.agents();
+    assert.equal(r.ok, false);
+    assert.equal(r.unreachable, true);
+    assert.equal(r.stale, undefined);
+    assert.equal(r.projects, undefined);
+    assert.equal((await env.store.load()).ok, true);
+  });
+
+  test('a refused redirect changes nothing and does not forget', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    const other = await startYatfaStandIn();
+    t.after(() => other.stop());
+    env.si.redirectTo = other.origin;
+    env.si.script({ agents: { outcome: 'redirect' } });
+    const r = await env.conn.agents();
+    assert.equal(r.ok, false);
+    assert.equal(r.unreachable, false);
+    assert.equal(r.state, 'connected');
+    assert.equal(other.ledger.length, 0);
+    assert.equal((await env.store.load()).ok, true);
+  });
+
+  test('the cache is dropped after disconnect: a new connection starts with a full read', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    await env.conn.agents();
+    await env.conn.disconnect();
+    assert.equal((await env.conn.agents()).state, 'disconnected');
+
+    await connect(env);
+    const before = agentsReads(env).length;
+    const r = await env.conn.agents();
+    assert.equal(r.ok, true);
+    const last = agentsReads(env).at(-1);
+    assert.equal(agentsReads(env).length, before + 1);
+    // a fresh 200, not a 304 answered from a stale cache: nothing was conditional
+    assert.equal(last.path, '/warden/api/agents');
+    env.si.script({ agents: { outcome: 'server_error' } });
+    const down = await env.conn.agents();
+    assert.equal(down.stale, true); // proves the post-reconnect read repopulated the cache
+  });
+
+  test('a cache from another origin is never served or sent as a version', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    await env.conn.agents();
+    // swap the stored credential to a different origin (same host, other port)
+    const other = await startYatfaStandIn();
+    t.after(() => other.stop());
+    await env.store.save({ origin: other.origin, token: STAND_IN_TOKEN, connectionId: 'c', name: 'n' });
+    other.script({ agents: { outcome: 'server_error' } });
+    const r = await env.conn.agents();
+    assert.equal(r.unreachable, true);
+    assert.equal(r.stale, undefined);
+    assert.equal(r.projects, undefined);
+  });
+
+  test('the token appears in no result and no log entry', async (t) => {
+    const env = await setup(t);
+    await connect(env);
+    const results = [await env.conn.agents(), await env.conn.agents()];
+    for (const outcome of ['access_ended', 'server_error', 'disconnected']) {
+      env.si.script({ agents: { outcome } });
+      results.push(await env.conn.agents());
+    }
+    assert.ok(!JSON.stringify(results).includes(STAND_IN_TOKEN));
+    assert.ok(!JSON.stringify(env.logs).includes(STAND_IN_TOKEN));
   });
 });

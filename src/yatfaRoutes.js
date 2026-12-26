@@ -1,7 +1,7 @@
 import express from 'express';
 import { isFeatureOn } from './experimental.js';
 
-// The yatfa connection routes (WARDEN-2256): the five /api/yatfa endpoints that
+// The yatfa connection routes (WARDEN-2256): the /api/yatfa endpoints that
 // drive the connection manager (src/yatfaConnection.js). Each is a thin call to
 // the manager returning its plain-words JSON.
 //
@@ -9,6 +9,7 @@ import { isFeatureOn } from './experimental.js';
 //   POST /api/yatfa/connect      {address} -> manager.begin(address)
 //   POST /api/yatfa/cancel       -> manager.cancel()
 //   POST /api/yatfa/check        -> manager.check()
+//   GET  /api/yatfa/agents       -> manager.agents()   (WARDEN-2262)
 //   POST /api/yatfa/disconnect   -> manager.disconnect()
 //
 // GATE: every route answers a uniform 404 `{ error: 'feature_off' }` while the
@@ -66,6 +67,11 @@ export function createYatfaRouter({ cfg, manager }) {
 
   router.post('/api/yatfa/check', handle(async (_req, res) => {
     res.json(await manager.check());
+  }));
+
+  router.get('/api/yatfa/agents', handle(async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await manager.agents());
   }));
 
   router.post('/api/yatfa/disconnect', handle(async (_req, res) => {

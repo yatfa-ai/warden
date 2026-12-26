@@ -55,6 +55,7 @@ async function setup(t, { on = true, manager } = {}) {
 
 const ROUTES = [
   ['GET', '/api/yatfa/status'],
+  ['GET', '/api/yatfa/agents'],
   ['POST', '/api/yatfa/connect'],
   ['POST', '/api/yatfa/cancel'],
   ['POST', '/api/yatfa/check'],
@@ -183,6 +184,81 @@ describe('switch on', () => {
 
     const boom = await setup(t, { manager: { status: async () => { throw new Error(`secret ${STAND_IN_TOKEN}`); } } });
     const b = await boom.call('GET', '/api/yatfa/status');
+    assert.equal(b.status, 500);
+    assert.ok(!JSON.stringify(b.json).includes(STAND_IN_TOKEN));
+  });
+});
+
+describe('GET /api/yatfa/agents (WARDEN-2262)', () => {
+  async function connected(t) {
+    const env = await setup(t);
+    env.si.script({ poll: { pending: 0, then: 'approved' } });
+    assert.equal((await env.call('POST', '/api/yatfa/connect', { address: env.si.origin })).status, 200);
+    await env.conn.idle();
+    return env;
+  }
+
+  test('while the switch is off the route is a 404 feature_off and the stand-in is never contacted', async (t) => {
+    const env = await setup(t, { on: false });
+    const r = await env.call('GET', '/api/yatfa/agents');
+    assert.equal(r.status, 404);
+    assert.deepEqual(r.json, { error: 'feature_off' });
+    assert.equal(env.si.ledger.length, 0);
+  });
+
+  test('disconnected -> 200 with ok:false and a plain message', async (t) => {
+    const env = await setup(t);
+    const r = await env.call('GET', '/api/yatfa/agents');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, false);
+    assert.equal(r.json.state, 'disconnected');
+    assert.equal(env.si.requests('GET', '/warden/api/agents').length, 0);
+  });
+
+  test('connected -> 200 with the version and the grouped list; a repeat is served from the cache', async (t) => {
+    const env = await connected(t);
+    const r = await env.call('GET', '/api/yatfa/agents');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.state, 'connected');
+    assert.equal(typeof r.json.version, 'string');
+    assert.deepEqual(r.json.projects.map((p) => p.name), ['Acme', 'Zed']);
+    assert.equal(r.json.projects[0].agents[0].container_name, 'acme-worker-2');
+    assert.deepEqual(r.json.projects[1].agents, []);
+
+    const again = await env.call('GET', '/api/yatfa/agents');
+    assert.deepEqual(again.json, r.json);
+    assert.equal(env.si.requests('GET', '/warden/api/agents').length, 2);
+  });
+
+  test('refusals surface as plain messages; no response or stored body contains a wdn_ token', async (t) => {
+    const env = await connected(t);
+    await env.call('GET', '/api/yatfa/agents');
+    env.si.script({ agents: { outcome: 'access_ended', reason: 'account_inactive' } });
+    const ended = await env.call('GET', '/api/yatfa/agents');
+    assert.equal(ended.status, 200);
+    assert.equal(ended.json.state, 'access_ended');
+    env.si.script({ agents: { outcome: 'server_error' } });
+    const down = await env.call('GET', '/api/yatfa/agents');
+    assert.equal(down.json.unreachable, true);
+    assert.equal(down.json.stale, true);
+    env.si.script({ agents: { outcome: 'invalid_token' } });
+    const gone = await env.call('GET', '/api/yatfa/agents');
+    assert.equal(gone.json.state, 'disconnected');
+    assert.equal((await env.call('GET', '/api/yatfa/status')).json.state, 'disconnected');
+
+    assert.ok(env.seen.length > 5);
+    for (const body of env.seen) {
+      assert.ok(!body.includes(STAND_IN_TOKEN), 'token leaked');
+      assert.ok(!body.includes(STAND_IN_DEVICE_SECRET), 'device secret leaked');
+      assert.ok(!/wdn_/.test(body), 'wdn_ string leaked');
+      assert.ok(!/authorization|bearer/i.test(body), 'authorization value leaked');
+    }
+  });
+
+  test('an unexpected manager throw is a fixed 500 with no error text', async (t) => {
+    const boom = await setup(t, { manager: { agents: async () => { throw new Error(`secret ${STAND_IN_TOKEN}`); } } });
+    const b = await boom.call('GET', '/api/yatfa/agents');
     assert.equal(b.status, 500);
     assert.ok(!JSON.stringify(b.json).includes(STAND_IN_TOKEN));
   });

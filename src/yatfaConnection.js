@@ -42,6 +42,7 @@ const MSG = {
   disconnectedHere: 'Disconnected from yatfa.',
   unreadable: 'The saved yatfa connection could not be read. Disconnect and connect again.',
   noCredential: 'This computer is not connected to yatfa.',
+  agentsUnreachable: 'Could not reach yatfa right now. Showing the last agent list.',
   superseded: 'A newer connection attempt replaced this one.',
 };
 
@@ -80,6 +81,16 @@ export function createYatfaConnection({
   let controller = null;
   let background = Promise.resolve();
   let saving = null; // promise while an approved token is being written
+  // The last good agent list { origin, version, projects } — memory only, never
+  // persisted. `cacheGen` is bumped whenever it is dropped so a read that was in
+  // flight across a disconnect cannot write a stale list back.
+  let agentsCache = null;
+  let cacheGen = 0;
+
+  function dropAgentsCache() {
+    agentsCache = null;
+    cacheGen += 1;
+  }
 
   function abortPending() {
     seq += 1;
@@ -305,6 +316,7 @@ export function createYatfaConnection({
       }
       case 'forget': {
         try { await store.clear(); } catch { /* reported by status() as still present */ }
+        dropAgentsCache();
         mem.state = 'disconnected';
         mem.lastOutcome = outcome('disconnected', MSG.disconnected, { reason: r.reason ?? null });
         emit({ event: 'yatfa_connection_forgotten' });
@@ -325,10 +337,77 @@ export function createYatfaConnection({
   }
 
   // ---------------------------------------------------------------------
+  // agents (WARDEN-2262) — read the person's yatfa agent list
+  // ---------------------------------------------------------------------
+  async function agents() {
+    let l;
+    try { l = await store.load(); } catch { l = { ok: false, reason: 'unreadable' }; }
+    if (!l.ok) {
+      dropAgentsCache();
+      if (l.reason === 'unreadable') return { ok: false, state: 'unreadable', message: MSG.unreadable };
+      return { ok: false, state: 'disconnected', message: MSG.noCredential };
+    }
+
+    // A cached list belongs to one origin only.
+    if (agentsCache && agentsCache.origin !== l.origin) dropAgentsCache();
+    const gen = cacheGen;
+    const cached = agentsCache;
+
+    const r = await client.fetchAgents(l.origin, l.token, copts({ etag: cached?.version }));
+    switch (r.status) {
+      case 'agents':
+      case 'not_modified': {
+        let list = cached;
+        if (r.status === 'agents') {
+          list = { origin: l.origin, version: r.version, projects: r.projects };
+          if (gen === cacheGen) agentsCache = list;
+        } else if (!list) {
+          // A 304 with nothing to show for it: nothing to serve, nothing proven.
+          return { ok: false, state: (await status()).state, unreachable: false, message: 'yatfa answered in a way Warden did not expect.' };
+        }
+        if (mem.state !== 'awaiting_approval') {
+          mem.state = 'connected';
+          mem.lastOutcome = null;
+        }
+        return { ok: true, state: 'connected', version: list.version, projects: list.projects };
+      }
+      case 'forget': {
+        try { await store.clear(); } catch { /* reported by status() as still present */ }
+        dropAgentsCache();
+        mem.state = 'disconnected';
+        mem.lastOutcome = outcome('disconnected', MSG.disconnected, { reason: r.reason ?? null });
+        emit({ event: 'yatfa_connection_forgotten' });
+        return { ok: false, state: 'disconnected', message: MSG.disconnected };
+      }
+      case 'access_ended': {
+        mem.state = 'access_ended';
+        mem.lastOutcome = outcome('access_ended', r.message, { reason: r.reason ?? null });
+        return { ok: false, state: 'access_ended', reason: r.reason ?? null, message: r.message };
+      }
+      case 'unreachable': {
+        const out = { ok: false, state: (await status()).state, unreachable: true, message: MSG.agentsUnreachable };
+        if (cached && agentsCache === cached) {
+          out.version = cached.version;
+          out.projects = cached.projects;
+          out.stale = true;
+        } else {
+          out.message = 'Could not reach yatfa right now. The saved connection was kept.';
+        }
+        return out;
+      }
+      default:
+        // refused_redirect / invalid_origin / cancelled / unexpected: nothing
+        // proves the credential is bad, so nothing changes.
+        return { ok: false, state: (await status()).state, unreachable: false, message: r.message ?? 'yatfa answered in a way Warden did not expect.' };
+    }
+  }
+
+  // ---------------------------------------------------------------------
   // disconnect
   // ---------------------------------------------------------------------
   async function disconnect() {
     abortPending();
+    dropAgentsCache();
     if (saving) await saving.catch(() => {});
     let l;
     try { l = await store.load(); } catch { l = { ok: false, reason: 'unreadable' }; }
@@ -367,5 +446,5 @@ export function createYatfaConnection({
     return background;
   }
 
-  return { begin, cancel, status, check, disconnect, credential, idle };
+  return { begin, cancel, status, check, agents, disconnect, credential, idle };
 }

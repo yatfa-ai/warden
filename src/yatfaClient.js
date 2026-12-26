@@ -1,7 +1,8 @@
 // Yatfa connection client (WARDEN-2240) — the PROTOCOL LAYER of the Warden <->
 // Yatfa connection contract v1 (knowledge article WARDEN-2237, sections 3, 4,
 // 4.1-4.3 and 5): ask to connect, poll for approval, check the credential, and
-// disconnect. Nothing else: no storage, no UI, no agent list, no pane. A Warden
+// disconnect, plus a read of the agent list (WARDEN-2262). Nothing else: no
+// storage, no UI, no live feed, no pane. A Warden
 // that never calls into this module behaves byte-identically to before it existed.
 //
 // PURE and injectable, the same shape as src/telemetry-send.js: `fetchImpl`,
@@ -11,12 +12,14 @@
 // THE CREDENTIAL RULES live in ONE place — `request()` below — so they cannot be
 // forgotten at a call site:
 //   * `Authorization: Bearer` is attached ONLY to `/warden/api/session` calls
-//     (check / disconnect). Never to connect or the approval poll, which
-//     authenticate with the single-use device secret in the body instead.
+//     (check / disconnect) and `/warden/api/agents` (the agent list, WARDEN-2262).
+//     Never to connect or the approval poll, which authenticate with the
+//     single-use device secret in the body instead.
 //   * Every request goes to the NORMALIZED ORIGIN, rebuilt from scratch from the
 //     caller's input — a path, userinfo or foreign host cannot ride along.
 //   * Every request is `redirect: 'manual'`; any 3xx is reported as
-//     `refused_redirect` and never followed, so a hostile or misconfigured server
+//     `refused_redirect` and never followed (the one exception is a 304 answering
+//     a conditional `If-None-Match` request, which is not a redirect), so a hostile or misconfigured server
 //     cannot bounce the bearer to another host (contract section 4).
 //   * Results, thrown errors and `log` calls never contain the token, the device
 //     secret or the Authorization header. (The ONE place the credential appears in
@@ -29,6 +32,10 @@ import { REQUEST_TIMEOUT_MS, realSleep, noopLog } from './retry.js';
 export const CONNECT_PATH = '/warden/api/connect';
 export const POLL_PATH = '/warden/api/connect/token';
 export const SESSION_PATH = '/warden/api/session';
+export const AGENTS_PATH = '/warden/api/agents';
+
+// The only paths that ever receive the bearer credential.
+const BEARER_PATHS = new Set([SESSION_PATH, AGENTS_PATH]);
 
 // The contract's `interval` is "the minimum seconds between polls". A server that
 // sends 0 / a negative / garbage must not turn the poll loop into a hot loop, so
@@ -116,13 +123,15 @@ function capMessage(value) {
   return trimmed === '' ? null : trimmed.slice(0, SERVER_MESSAGE_MAX);
 }
 
+// `opts.headers` adds request headers (e.g. If-None-Match); it can never add the
+// credential — only `opts.token` on a BEARER_PATHS path does.
 // -> { kind: 'invalid_origin', message }
 //  | { kind: 'cancelled' }
 //  | { kind: 'redirect', status }
 //  | { kind: 'network', timedOut }
 //  | { kind: 'response', status, json }   (json is a plain object or null)
 async function request(origin, method, path, opts) {
-  const { body, token, signal, fetchImpl, timeoutMs, log } = opts;
+  const { body, token, signal, fetchImpl, timeoutMs, log, headers: extraHeaders } = opts;
 
   const norm = normalizeBaseUrl(origin);
   if (!norm.ok) return { kind: 'invalid_origin', message: norm.message };
@@ -130,8 +139,10 @@ async function request(origin, method, path, opts) {
 
   const headers = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
-  // The credential rule. Only the session endpoint ever gets the bearer.
-  if (token && path === SESSION_PATH) headers.authorization = `Bearer ${token}`;
+  if (extraHeaders) Object.assign(headers, extraHeaders);
+  // The credential rule. Only the session and agents endpoints ever get the bearer.
+  if (token && BEARER_PATHS.has(path)) headers.authorization = `Bearer ${token}`;
+  const conditional = headers['if-none-match'] !== undefined;
 
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
@@ -155,6 +166,12 @@ async function request(origin, method, path, opts) {
   const status = res.status;
   // Node returns the real 3xx under redirect:'manual'; a browser-style fetch
   // returns an opaque redirect (status 0). Either way: never follow.
+  // A 304 answering our own `If-None-Match` is "unchanged", not a redirect.
+  if (status === 304 && conditional) {
+    try { await res.body?.cancel(); } catch { /* best-effort */ }
+    log({ event: 'yatfa_request', method, path, status });
+    return { kind: 'response', status, json: null };
+  }
   if ((status >= 300 && status < 400) || res.type === 'opaqueredirect') {
     try { await res.body?.cancel(); } catch { /* best-effort */ }
     log({ event: 'yatfa_request_refused_redirect', method, path, status });
@@ -405,6 +422,84 @@ export async function disconnect(origin, token, opts) {
 
   const { status, json } = r;
   if (status === 204 || status === 401) return { status: 'disconnected' };
+  if (status === 403 && json?.error === 'access_ended') {
+    return { status: 'access_ended', ...accessEnded(json), keepCredential: true };
+  }
+  if (status >= 500) return { status: 'unreachable', httpStatus: status };
+  return unexpected(status);
+}
+
+
+// ---------------------------------------------------------------------------
+// 6.1 fetchAgents
+// ---------------------------------------------------------------------------
+
+const LIVENESS = new Set(['alive', 'gone', 'unknown']);
+
+function str(value) {
+  return typeof value === 'string' ? value : null;
+}
+
+// One agent, defensively. Returns null (drop) when it lacks a string id / name.
+// Unknown `role` strings are kept as-is; `unknown` liveness is NOT `gone`.
+function normalizeAgent(raw) {
+  const a = plainObject(raw);
+  if (!a || typeof a.id !== 'string' || a.id === '' || typeof a.name !== 'string' || a.name === '') return null;
+  const hostRaw = plainObject(a.host);
+  const liveness = LIVENESS.has(a.liveness) ? a.liveness : 'unknown';
+  return {
+    id: a.id,
+    name: a.name,
+    container_name: str(a.container_name),
+    role: str(a.role),
+    project_id: str(a.project_id),
+    project_name: str(a.project_name),
+    host: hostRaw ? { id: str(hostRaw.id), name: str(hostRaw.name) } : null,
+    running: liveness === 'alive',
+    liveness,
+    waiting_for_person: a.waiting_for_person === true,
+  };
+}
+
+function normalizeProject(raw) {
+  const p = plainObject(raw);
+  if (!p || typeof p.id !== 'string' || p.id === '') return null;
+  const agents = Array.isArray(p.agents) ? p.agents.map(normalizeAgent).filter(Boolean) : [];
+  return { id: p.id, name: str(p.name) ?? '', prefix: str(p.prefix), agents };
+}
+
+// Read the person's agent list (contract 6.1). `opts.etag` is the `version` of the
+// copy the caller already holds; it is sent as `If-None-Match: "<version>"`.
+// -> { status: 'agents', version, projects: [{ id, name, prefix, agents: [...] }] }
+//  | { status: 'not_modified' }                    (304 to a conditional request)
+//  | { status: 'forget', reason }                  (401 invalid_token / disconnected)
+//  | { status: 'access_ended', reason, message, keepCredential: true }
+//  | { status: 'unreachable' }                      (network / 5xx, never 'forget')
+//  | refused_redirect / invalid_origin / cancelled / unexpected
+export async function fetchAgents(origin, token, opts = {}) {
+  const o = withDefaults(opts);
+  const etag = typeof opts.etag === 'string' && opts.etag !== '' ? opts.etag : null;
+  const headers = etag ? { 'if-none-match': `"${etag.replace(/"/g, '')}"` } : undefined;
+  const r = await request(origin, 'GET', AGENTS_PATH, { ...o, token, headers });
+  if (r.kind === 'network') return { status: 'unreachable', timedOut: r.timedOut };
+  const t = transportOutcome(r);
+  if (t) return t;
+
+  const { status, json } = r;
+  if (status === 304 && etag) return { status: 'not_modified' };
+  if (status === 200) {
+    if (!json || typeof json.version !== 'string' || json.version === '' || !Array.isArray(json.projects)) {
+      return unexpected(status);
+    }
+    return {
+      status: 'agents',
+      version: json.version,
+      projects: json.projects.map(normalizeProject).filter(Boolean),
+    };
+  }
+  if (status === 401 && (json?.error === 'invalid_token' || json?.error === 'disconnected')) {
+    return { status: 'forget', reason: json.error };
+  }
   if (status === 403 && json?.error === 'access_ended') {
     return { status: 'access_ended', ...accessEnded(json), keepCredential: true };
   }
