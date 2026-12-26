@@ -440,11 +440,12 @@ describe('POST /api/respawn', () => {
     assert.deepEqual(r, { status: 200, body: { ok: true } });
     // The shim logs one \037-joined line per call and the script is multi-line,
     // so compare the raw log text instead of the line-split argv.
-    const argv = buildRestorePromptArgv(restoreCmd);
+    const argv = buildRestorePromptArgv(restoreCmd, '/tmp');
     const expected = ['new-session', '-d', '-s', 'rp', '-x', '120', '-y', '32', '-c', '/tmp', ...argv]
       .map((a) => `${a}\x1f`).join('');
     assert.ok(fs.readFileSync(logFile, 'utf8').includes(expected), 'new-session got the restore prompt argv after -c cwd');
     assert.equal(argv[4], restoreCmd);
+    assert.equal(argv[5], '/tmp', 'the recorded folder rides as $2');
   });
 
   it('WARDEN-2242: no restoreCmd, an unusable one, or a non-empty cmd respawn exactly as before', async () => {
@@ -555,7 +556,7 @@ describe('POST /api/respawn-stopped (WARDEN-2246)', () => {
     // cwd rides new-session; the restoreCmd chat boots into the prompt argv.
     const ns = callsOf('new-session');
     assert.deepEqual(ns[0], ['new-session', '-d', '-s', 'dead-cwd', '-x', '120', '-y', '32', '-c', '/tmp']);
-    const argv = buildRestorePromptArgv('echo hi');
+    const argv = buildRestorePromptArgv('echo hi', '/tmp');
     assert.ok(fs.readFileSync(logFile, 'utf8').includes(
       ['new-session', '-d', '-s', 'dead-restore', '-x', '120', '-y', '32', '-c', '/tmp', ...argv].map((a) => `${a}\x1f`).join('')));
   });
