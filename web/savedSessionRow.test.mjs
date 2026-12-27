@@ -38,6 +38,7 @@ const STUBS = {
   '@/components/ui/skeleton': 'skeleton.mjs',
   '@/lib/utils': 'utils.mjs',
   '@/lib/clipboardToast': 'clipboardToast.mjs',
+  '@/lib/restoreStopped': 'restoreStopped.mjs',
   '@/lib/formatTimestamp': 'formatTimestamp.mjs',
   '@/lib/uiStore': 'uiStore.mjs',
   'lucide-react': 'icons.mjs',
@@ -53,6 +54,11 @@ const { code } = await transformWithOxc(readFileSync(srcPath, 'utf8'), srcPath, 
 const rewritten = rewrite(code);
 assert.equal(/from\s*['"]@\//.test(rewritten), false, 'an @/ specifier survived the rewrite — add a stub for it');
 writeFileSync(join(tmpDir, 'SavedSessionRows.mjs'), rewritten);
+
+// The REAL asksBeforeRestore (a pure, import-free module) — the row's gating is the
+// thing under test, so it is transformed, not stubbed.
+const rsPath = resolve(__dirname, 'src/lib/restoreStopped.ts');
+writeFileSync(join(tmpDir, 'restoreStopped.mjs'), (await transformWithOxc(readFileSync(rsPath, 'utf8'), rsPath, {})).code);
 
 const w = (name, body) => writeFileSync(join(tmpDir, name), body);
 w('input.mjs', `import { createElement as h } from 'react';
@@ -241,6 +247,24 @@ test('cwd shown with a "·" separator; no cwd → neither; host only when showHo
   assert.equal(has(render({ showHost: false, hostLabel: 'box-7' }).html, 'box-7'), false);
   assert.equal(has(render({ showHost: true }).html, '<span class="shrink-0">'), false);
   assert.equal(has(render({ hostLabel: 'box-7' }).html, 'box-7'), false);
+});
+
+test('restore command (WARDEN-2280): a stopped plain shell with restoreCmd shows "asks to run: …" with the full command in title; nothing extra otherwise', () => {
+  const seg = 'asks to run: claude --resume abc';
+  const r = render({}, { active: false, cmd: '', restoreCmd: 'claude --resume abc' });
+  assert.ok(has(r.html, `title="claude --resume abc">${seg}</span>`));
+  assert.ok(has(r.html, 'truncate') && has(r.html, '@max-[13rem]:hidden'));
+  assert.equal(has(render({}, { active: true, cmd: '', restoreCmd: 'claude --resume abc' }).html, 'asks to run'), false, 'running row');
+  assert.equal(has(render({}, { active: null, cmd: '', restoreCmd: 'claude --resume abc' }).html, 'asks to run'), false, 'active:null reads as working');
+  assert.equal(has(render({}, { active: false, cmd: '' }).html, 'asks to run'), false, 'no restoreCmd');
+  assert.equal(has(render({}, { active: false, cmd: '', restoreCmd: '  ' }).html, 'asks to run'), false, 'blank restoreCmd');
+  assert.equal(has(render({}, { active: false, cmd: 'claude', restoreCmd: 'claude --resume abc' }).html, 'asks to run'), false, 'non-empty cmd');
+});
+
+test('restore command is rendered as text, never HTML', () => {
+  const r = render({}, { active: false, cmd: '', restoreCmd: '<img src=x onerror=1>' });
+  assert.equal(has(r.html, '<img'), false);
+  assert.ok(has(r.html, '&lt;img src=x onerror=1&gt;'));
 });
 
 test('query highlights the matched substring (case-insensitive); an absent or non-matching query leaves the name plain', () => {

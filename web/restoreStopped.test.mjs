@@ -15,7 +15,7 @@ const { code } = await transformWithOxc(readFileSync(file, 'utf8'), file, {});
 const tmp = mkdtempSync(join(tmpdir(), 'warden-restore-stopped-'));
 const out = join(tmp, 'restoreStopped.mjs');
 writeFileSync(out, code);
-const { summarizeRestoreStopped, describeRestoreAll, RESTORE_STALE_MS } = await import(out);
+const { summarizeRestoreStopped, describeRestoreAll, asksBeforeRestore, RESTORE_STALE_MS } = await import(out);
 rmSync(tmp, { recursive: true, force: true });
 
 test('all restored → success, plural copy', () => {
@@ -128,4 +128,39 @@ test('describeRestoreAll: only this host\'s stopped respawnable tmux rows count'
     row({ kind: 'yatfa' }),
   ], 'h1', NOW);
   assert.equal(d.total, 1);
+});
+
+// ---- asksBeforeRestore / "asking" count (WARDEN-2280) ----
+test('asksBeforeRestore: only a tmux plain shell with a non-blank restoreCmd', () => {
+  assert.equal(asksBeforeRestore({ kind: 'tmux', cmd: '', restoreCmd: 'claude --resume abc' }), true);
+  assert.equal(asksBeforeRestore({ kind: 'tmux', cmd: 'claude', restoreCmd: 'claude --resume abc' }), false, 'non-empty cmd ignores restoreCmd');
+  for (const restoreCmd of ['', '   ', '\t\n', undefined, null, 5]) {
+    assert.equal(asksBeforeRestore({ kind: 'tmux', cmd: '', restoreCmd }), false, JSON.stringify(restoreCmd));
+  }
+  assert.equal(asksBeforeRestore({ kind: 'tmux', restoreCmd: 'x' }), false, 'no cmd key');
+  assert.equal(asksBeforeRestore({ kind: 'yatfa', cmd: '', restoreCmd: 'x' }), false);
+});
+
+test('describeRestoreAll: 3 stopped plain shells, 2 with restoreCmd → "2 will ask"', () => {
+  const d = describeRestoreAll([
+    row({ cmd: '', restoreCmd: 'claude --resume abc' }),
+    row({ cmd: '', restoreCmd: 'vim' }),
+    row({ cmd: '' }),
+  ], 'h1', NOW);
+  assert.equal(d.asking, 2);
+  assert.equal(d.total, 3);
+  assert.match(d.message, /2 will ask before running a saved command; answering no leaves a plain shell/);
+  assert.doesNotMatch(d.message, /still ask before running it/);
+});
+
+test('describeRestoreAll: asking ignores non-empty cmd, blank restoreCmd, running and other-host chats; falls back to generic copy', () => {
+  const d = describeRestoreAll([
+    row({ cmd: 'claude', restoreCmd: 'claude --resume abc' }),
+    row({ cmd: '', restoreCmd: '   ' }),
+    row({ cmd: '', restoreCmd: 'vim', active: true }),
+    row({ cmd: '', restoreCmd: 'vim', host: 'h2' }),
+  ], 'h1', NOW);
+  assert.equal(d.asking, 0);
+  assert.match(d.message, /still ask before running it/);
+  assert.doesNotMatch(d.message, /will ask before running a saved command/);
 });
