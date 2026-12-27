@@ -1,6 +1,6 @@
 // Yatfa Warden — Electron main process (CommonJS).
 // Spawns the backend server (ESM) as a child process, then opens a window.
-const { app, BrowserWindow, dialog, screen, ipcMain, Tray, Menu, shell, powerMonitor, safeStorage } = require('electron');
+const { app, BrowserWindow, dialog, screen, ipcMain, Tray, Menu, shell, powerMonitor, safeStorage, session } = require('electron');
 const { fork, execSync } = require('child_process');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -32,6 +32,7 @@ const {
 // always what lands.
 const { createAtomicFileWriter } = require('./atomic-persist.cjs');
 const yatfaCipher = require('./yatfa-cipher.cjs');
+const yatfaPane = require('./yatfa-pane.cjs');
 const { classifyNavigation } = require('./external-nav.cjs');
 // Telemetry SOURCE layer (WARDEN-463) — turns main-process failure/freeze
 // signals into consent-gated base-tier events routed to `record()`. Off by
@@ -142,6 +143,11 @@ const HOST = '127.0.0.1';
 let serverProcess = null;
 // WARDEN-2252 — { available, backend } of the OS keychain, set once after the fork.
 let yatfaCipherState = { available: false, backend: 'none' };
+// WARDEN-2282 — main's side of the Session-pane credential handoff, and the
+// yatfa ORIGIN (not the token) last seen in a reply, so the sync will-attach-webview
+// vet has something exact to pin to. The token is never stored here.
+const yatfaPaneCredentials = yatfaPane.createPaneCredentialClient({ send: (m) => sendToServer(m) });
+let yatfaPaneOrigin = null;
 let win = null;
 // Close-to-tray (WARDEN-330): when ON, closing the window hides it to a tray
 // icon instead of quitting, so the backend (and renderer-side desktop alerts)
@@ -1626,6 +1632,53 @@ ipcMain.on('telemetry:renderer-usage', (_event, snapshot) => {
   }
 });
 
+// WARDEN-2282 — host a yatfa Session pane safely (contract WARDEN-2237 7.2/7.4).
+// A pane is a <webview> on the yatfa origin. `webviewTag` is NOT enabled for the
+// main window in this slice, so nothing attaches yet; this hook is what a later
+// slice's attach goes through. Every attach is vetted synchronously against the
+// connected yatfa origin (refused when it is unknown), the pane is pinned to its
+// one URL, and the bearer is attached by the pane partition's header hook — to
+// that origin only, fetched from the server child per request.
+async function refreshYatfaPaneOrigin() {
+  const r = await yatfaPaneCredentials.request();
+  yatfaPaneOrigin = r.ok ? r.origin : null;
+}
+
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (event, webPreferences, params) => {
+    const m = params && typeof params.src === 'string'
+      ? /^https?:\/\/[^/]+\/warden\/agents\/([^/]+)\/session$/.exec(params.src)
+      : null;
+    const expected = m && yatfaPaneOrigin ? yatfaPane.paneUrl(yatfaPaneOrigin, m[1]) : null;
+    const vet = expected ? yatfaPane.vetPaneAttach(params, { expectedPaneUrl: expected, webPreferences }) : { ok: false };
+    if (!vet.ok) {
+      event.preventDefault();
+      // The origin may simply not be known yet; learn it so a retry can succeed.
+      refreshYatfaPaneOrigin().catch(() => {});
+      return;
+    }
+    const origin = yatfaPaneOrigin;
+    const paneSession = session.fromPartition(vet.partition);
+    yatfaPane.installPaneAuth(paneSession, {
+      origin,
+      getToken: async () => {
+        const r = await yatfaPaneCredentials.request();
+        // A reply for a different origin than the pane's is not this pane's credential.
+        return r.ok && r.origin === origin ? r.token : null;
+      },
+    });
+    const onAttached = (_e, guest) => {
+      if (guest.session !== paneSession) return; // another pane's attach
+      contents.off('did-attach-webview', onAttached);
+      yatfaPane.guardPane(guest, {
+        paneUrl: expected,
+        openExternal: (url) => { shell.openExternal(url).catch(() => {}); },
+      });
+    };
+    contents.on('did-attach-webview', onAttached);
+  });
+});
+
 app.whenReady().then(async () => {
   // Single-instance belt-and-braces (WARDEN-1346): a losing instance already
   // called app.quit() at module scope; this guards the quit-before-ready race
@@ -1754,6 +1807,8 @@ app.whenReady().then(async () => {
   // source/pipeline so a consent/endpoint toggle starts/stops capture
   // immediately — the success criterion that a runtime change needs no restart.
   serverProcess.on('message', (msg) => {
+    // WARDEN-2282 — Session-pane credential reply from the server child. Never logged.
+    if (yatfaPaneCredentials.handleMessage(msg)) return;
     // WARDEN-2252 — keychain cipher request from the server child.
     if (msg && msg.type === yatfaCipher.REQUEST_TYPE) {
       sendToServer(yatfaCipher.handleCipherRequest(

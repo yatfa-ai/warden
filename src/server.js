@@ -80,6 +80,7 @@ import { createYatfaRouter } from './yatfaRoutes.js';
 import { createYatfaConnection } from './yatfaConnection.js';
 import { createYatfaCredentialStore } from './yatfaCredentialStore.js';
 import { createIpcCipher } from './yatfaCipherBridge.js';
+import { attachPaneCredentialResponder } from './yatfaPaneCredential.js';
 export { runGit, gitCwd, parseInProgressDetail, stripCommitSubject, diffNoIndex, getLocalGitDiff } from './gitRoutes.js';
 export { parseSearchLine, parseSearchOutput, buildSearchScript, streamBoundedSearchResult, searchLocalRawResult } from './workspaceSearch.js';
 // WARDEN-1548: the Claude-session search + transcript-delivery helpers live in claudeSessions.js;
@@ -350,6 +351,16 @@ const yatfaManager = createYatfaConnection({
   }),
 });
 app.use(createYatfaRouter({ cfg, manager: yatfaManager }));
+// WARDEN-2282 — answer Electron main's Session-pane credential request over the
+// fork channel. Forked child only: a standalone server registers no listener.
+if (typeof process.send === 'function') {
+  attachPaneCredentialResponder({
+    cfg,
+    manager: yatfaManager,
+    send: (m) => process.send(m),
+    onMessage: (fn) => { process.on('message', fn); return () => process.off('message', fn); },
+  });
+}
 
 // WARDEN-1868 — hoisted from the createConfigRouter call below so BOTH mounts hand
 // afterSave the identical five dependencies: the settings routes (WARDEN-1810) and

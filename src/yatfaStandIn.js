@@ -29,6 +29,11 @@
 //               server_error (+ reason, version, projects). `ok` answers the
 //               two-project fixture (one project with no agents) with an ETag of
 //               the version, and 304 when If-None-Match carries that version.
+//   pane:       GET /warden/agents/:id/session (contract 7.1/7.5), the Session pane
+//               page: ok (a tiny HTML page) | invalid_token | disconnected |
+//               access_ended | not_found | redirect | hang | server_error
+//               (+ reason). A non-UUID :id is always 404. Its ledger entry
+//               carries the Authorization header like every other request.
 //   cable:      the Action Cable endpoint (contract 6.2), `GET /cable` upgraded to a
 //               WebSocket with subprotocol actioncable-v1-json. outcome: ok |
 //               unauthorized (accepts, then sends the `disconnect` unauthorized
@@ -111,6 +116,7 @@ function defaultScript() {
     disconnect: { outcome: 'ok' },
     agents: { outcome: 'ok' },
     cable: { outcome: 'ok' },
+    pane: { outcome: 'ok' },
   };
 }
 
@@ -238,6 +244,22 @@ export async function startYatfaStandIn() {
     },
   };
 
+  const PANE_PATH = /^\/warden\/agents\/([^/]+)\/session$/;
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  // The pane page (contract 7.1 / 7.5): a plain HTML answer, never a sign-in page.
+  function paneEndpoint(req, res, path, agentId) {
+    const s = state.script.pane;
+    if (!UUID.test(agentId)) return sendJson(res, 404, { error: 'not_found', message: 'This agent is not available to you.' });
+    if (s.outcome === 'not_found') {
+      return sendJson(res, 404, { error: 'not_found', message: 'This agent is not available to you.' });
+    }
+    return sessionEndpoint(req, res, path, s, () => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(`<!doctype html><title>Session</title><main data-agent="${agentId}">Session pane</main>`);
+    });
+  }
+
   function sessionEndpoint(req, res, path, s, ok) {
     if (!req.headers.authorization) {
       return sendJson(res, 401, { error: 'unauthenticated', message: 'Warden is not connected to Yatfa.' });
@@ -261,6 +283,8 @@ export async function startYatfaStandIn() {
       authorization: req.headers.authorization ?? null,
       body,
     });
+    const pane = req.method === 'GET' ? PANE_PATH.exec(path) : null;
+    if (pane) return paneEndpoint(req, res, path, pane[1]);
     const handler = routes[`${req.method} ${path}`];
     if (!handler) return sendJson(res, 404, { error: 'not_found' });
     return handler(req, res, path, body);
