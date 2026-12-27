@@ -32,7 +32,11 @@
 //   pane:       GET /warden/agents/:id/session (contract 7.1/7.5), the Session pane
 //               page: ok (a tiny HTML page) | invalid_token | disconnected |
 //               access_ended | not_found | redirect | hang | server_error
-//               (+ reason). A non-UUID :id is always 404. Its ledger entry
+//               (+ reason). `ok` may carry `messages: [...]` (and `delayMs`): the
+//               page then posts each one to its own window the way the real pane
+//               does (contract 8.1; `source`/`version` default to 'yatfa-pane'/1,
+//               so `{ type: 'access_ended', reason: 'account_inactive' }` is
+//               the "revoked under an open pane" row). A non-UUID :id is always 404. Its ledger entry
 //               carries the Authorization header like every other request.
 //   cable:      the Action Cable endpoint (contract 6.2), `GET /cable` upgraded to a
 //               WebSocket with subprotocol actioncable-v1-json. outcome: ok |
@@ -247,6 +251,17 @@ export async function startYatfaStandIn() {
   const PANE_PATH = /^\/warden\/agents\/([^/]+)\/session$/;
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+  // The pane's side of contract 8.1: a script that posts the scripted messages to
+  // its own window, addressed to its own origin. Empty when none are scripted.
+  // JSON is embedded with `<` escaped so a message can never close the tag.
+  function paneScript(s) {
+    if (!Array.isArray(s.messages) || s.messages.length === 0) return '';
+    const msgs = s.messages.map((m) => ({ source: 'yatfa-pane', version: 1, ...m }));
+    const json = JSON.stringify(msgs).replace(/</g, '\\u003c');
+    const delay = Number.isFinite(s.delayMs) && s.delayMs > 0 ? s.delayMs : 0;
+    return `<script>setTimeout(function(){${json}.forEach(function(m){window.postMessage(m,location.origin)})},${delay})</script>`;
+  }
+
   // The pane page (contract 7.1 / 7.5): a plain HTML answer, never a sign-in page.
   function paneEndpoint(req, res, path, agentId) {
     const s = state.script.pane;
@@ -256,7 +271,7 @@ export async function startYatfaStandIn() {
     }
     return sessionEndpoint(req, res, path, s, () => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(`<!doctype html><title>Session</title><main data-agent="${agentId}">Session pane</main>`);
+      res.end(`<!doctype html><title>Session</title><main data-agent="${agentId}">Session pane</main>${paneScript(s)}`);
     });
   }
 
