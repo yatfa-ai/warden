@@ -81,8 +81,23 @@ export interface RestorePreviewChat {
   host: string;
   kind?: string;
   cmd?: string;
+  restoreCmd?: string;
   active?: boolean | null;
   lastActivity?: number;
+}
+
+/**
+ * True when restoring this chat would ASK before running a recorded command
+ * (WARDEN-2280). Mirrors `respawnChat` in src/sessionRoutes.js: it prompts only
+ * for a tmux chat whose own `cmd` is empty and whose `restoreCmd` is non-blank;
+ * a chat with a non-empty `cmd` ignores `restoreCmd`. Says nothing about whether
+ * the chat is stopped — callers gate on that themselves.
+ */
+export function asksBeforeRestore(chat: { kind?: string; cmd?: string; restoreCmd?: string }): boolean {
+  return chat.kind === 'tmux'
+    && chat.cmd === ''
+    && typeof chat.restoreCmd === 'string'
+    && chat.restoreCmd.trim() !== '';
 }
 
 export interface RestoreAllPreview {
@@ -92,6 +107,8 @@ export interface RestoreAllPreview {
   withCommand: number;
   /** Of those, how many are a plain shell (empty `cmd`). */
   plain: number;
+  /** Of those, how many are a plain shell with a recorded restore command (restoring asks first). */
+  asking: number;
   /** Of those, how many were last active more than 14 days ago, or have no known activity. */
   stale: number;
   /** Plain-words dialog body. */
@@ -106,10 +123,12 @@ export function describeRestoreAll(
   let total = 0;
   let withCommand = 0;
   let stale = 0;
+  let asking = 0;
   for (const c of chats) {
     if (c.host !== host || c.kind !== 'tmux' || c.cmd == null || c.active !== false) continue;
     total += 1;
     if (c.cmd !== '') withCommand += 1;
+    if (asksBeforeRestore(c)) asking += 1;
     const last = c.lastActivity;
     if (typeof last !== 'number' || !Number.isFinite(last) || now - last > RESTORE_STALE_MS) stale += 1;
   }
@@ -123,7 +142,9 @@ export function describeRestoreAll(
     sentences.push(`${stale} ${plural(stale, 'has', 'have')} been stopped for more than two weeks.`);
   }
   sentences.push(
-    `Each comes back in its recorded folder; chats with a saved restore command still ask before running it.`,
+    asking > 0
+      ? `Each comes back in its recorded folder; ${asking} will ask before running a saved command; answering no leaves a plain shell.`
+      : `Each comes back in its recorded folder; chats with a saved restore command still ask before running it.`,
   );
-  return { total, withCommand, plain, stale, message: sentences.join(' ') };
+  return { total, withCommand, plain, asking, stale, message: sentences.join(' ') };
 }

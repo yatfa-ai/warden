@@ -27,6 +27,7 @@ import { StatusDot } from '@/components/StatusDot';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { copyWithToast } from '@/lib/clipboardToast';
+import { asksBeforeRestore } from '@/lib/restoreStopped';
 import { formatTimestamp, formatAbsoluteFull } from '@/lib/formatTimestamp';
 import { useTimestampFormat } from '@/lib/uiStore';
 import type { Chat } from '@/lib/types';
@@ -94,7 +95,8 @@ function HighlightedName({ name, query }: { name: string; query?: string }) {
 
 // Metadata segment: relative time · directory · (host). Rendered muted at
 // text-[10px] on line two, wrap-anywhere so a long cwd reflows the row. The
-// directory yields at the narrow tier (@max-[13rem]) — the name and the actions
+// directory and (WARDEN-2280) the "asks to run: <restoreCmd>" segment of a stopped
+// plain shell yield at the narrow tier (@max-[13rem]) — the name and the actions
 // never do (the exhibit's narrow degradation).
 function RowMeta({ chat, stopped, showHost, hostLabel }: { chat: Chat; stopped: boolean; showHost?: boolean; hostLabel?: string }) {
   const timestampFormat = useTimestampFormat();
@@ -109,6 +111,12 @@ function RowMeta({ chat, stopped, showHost, hostLabel }: { chat: Chat; stopped: 
       )}
       {chat.cwd && <span className="@max-[13rem]:hidden">·</span>}
       {chat.cwd && <span className="wrap-anywhere @max-[13rem]:hidden">{chat.cwd}</span>}
+      {stopped && asksBeforeRestore(chat) && (
+        <>
+          <span className="@max-[13rem]:hidden">·</span>
+          <span className="min-w-0 max-w-full truncate @max-[13rem]:hidden" title={chat.restoreCmd}>asks to run: {chat.restoreCmd}</span>
+        </>
+      )}
       {showHost && hostLabel && (
         <>
           <span>·</span>

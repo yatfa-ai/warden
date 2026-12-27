@@ -12,6 +12,10 @@ export interface Chat {
   name?: string;
   cwd?: string;
   cmd?: string;
+  // WARDEN-2280: the command last recorded as running in this chat (src/chats.js
+  // spreads it onto the wire). Only meaningful for a plain shell (`cmd === ''`):
+  // the server's respawn then asks before running it. See asksBeforeRestore().
+  restoreCmd?: string;
   isAgent?: boolean;
   // WARDEN-1422: an unnamed spawned shell. Cataloged only so panes/kill resolve;
   // filtered from every LISTING (/api/chats, /api/discover's chats, /api/health)
