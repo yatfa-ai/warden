@@ -48,6 +48,7 @@ import { SpawnControl } from './sidebar/SpawnControl';
 import { HostsSection } from './sidebar/HostsSection';
 import { YatfaAgentsSection } from './sidebar/YatfaAgentsSection';
 import { RecentlyClosedFlyout } from './sidebar/RecentlyClosedFlyout';
+import { isClearableStopped } from '@/lib/forgetStopped';
 import { SavedSessionRow, SavedRowSkeleton, splitSaved, byRecencyDesc } from './sidebar/SavedSessionRows';
 
 // Default commit window for /api/git-log fetches; matches the server-side cap (50).
@@ -119,6 +120,10 @@ export interface ChatSidebarProps {
   onRespawnStopped: (host: string) => void | Promise<void>;
   /** Host whose "Restore all" batch is in flight (App owns it: the POST runs after the confirm dialog). */
   restoringStoppedHost?: string | null;
+  /** Forget every confirmed-dead saved chat of a host (WARDEN-2288). This is App's REQUEST leg: it opens a confirm dialog. */
+  onForgetStopped: (host: string) => void | Promise<void>;
+  /** Host whose "Clear stopped" POST is in flight (App owns it: the POST runs after the confirm dialog). */
+  forgettingStoppedHost?: string | null;
   /** Delete a saved session (kill + forget; confirm-gated in App). */
   onKill: (id: string) => void;
   onRename: (session: string, kind: string, name: string, host?: string) => void;
@@ -133,7 +138,7 @@ type SidebarView = { kind: 'root' } | { kind: 'host'; host: string } | { kind: '
 
 export function ChatSidebar({
   chats, tempChats, hosts, onOpenChat, onSpawnShell, onSaveSession,
-  onReopenClosed, onRespawn, onRespawnStopped, restoringStoppedHost, onKill, onRename, onRefresh, onDiscoverHost, loading,
+  onReopenClosed, onRespawn, onRespawnStopped, restoringStoppedHost, onForgetStopped, forgettingStoppedHost, onKill, onRename, onRefresh, onDiscoverHost, loading,
   discoverErrors,
 }: ChatSidebarProps) {
   // Host connectivity (WARDEN-1651): subscribed here, not threaded from App — one shared TanStack key
@@ -477,6 +482,8 @@ export function ChatSidebar({
   // "Restore all" in flight, per host: the button is disabled until the batch settles (WARDEN-2250).
   // The state lives in App (WARDEN-2268): the click only opens a confirm dialog, the POST runs later.
   const restoringHost = restoringStoppedHost ?? null;
+  // "Clear stopped" in flight, per host (WARDEN-2288): driven by App's real POST leg, like Restore all.
+  const forgettingHost = forgettingStoppedHost ?? null;
 
   const renderHostView = (H: string) => {
     const hostChats = chats.filter((c) => c.host === H);
@@ -503,6 +510,9 @@ export function ChatSidebar({
     });
     const stoppedSorted = [...stopped].sort(byRecencyDesc);
     const restorableCount = stoppedSorted.filter((c) => c.kind === 'tmux' && c.cmd != null).length;
+    // "Clear stopped" counts the host's stopped tmux rows by their OWN predicate (a stopped chat with no
+    // recorded cmd is not restorable but is clearable), over the FULL list so a search never shrinks it.
+    const clearableCount = hostChats.filter((c) => isClearableStopped(c, H)).length;
 
     return (
       <>
@@ -560,18 +570,32 @@ export function ChatSidebar({
                   stoppedNote: renderSubnote(<>Respawn starts a <strong className="font-semibold text-foreground">fresh</strong> process under the same name in the same directory — the stopped one cannot be resurrected.</>),
                   // HOST view only (WARDEN-2250): one click restores every confirmed-dead saved chat of this
                   // host. N counts only respawnable rows (the same predicate as a row's own respawn button).
-                  stoppedAction: restorableCount > 0 ? (
-                    <div className="px-2.5 pb-1">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="h-6 gap-1 text-[10.5px]"
-                        disabled={restoringHost === H}
-                        onClick={() => void onRespawnStopped(H)}
-                        data-testid="restore-all-stopped"
-                      >
-                        {restoringHost === H ? 'Restoring…' : `Restore all (${restorableCount})`}
-                      </Button>
+                  stoppedAction: restorableCount > 0 || clearableCount > 0 ? (
+                    <div className="flex flex-wrap gap-1 px-2.5 pb-1">
+                      {restorableCount > 0 && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="h-6 gap-1 text-[10.5px]"
+                          disabled={restoringHost === H}
+                          onClick={() => void onRespawnStopped(H)}
+                          data-testid="restore-all-stopped"
+                        >
+                          {restoringHost === H ? 'Restoring…' : `Restore all (${restorableCount})`}
+                        </Button>
+                      )}
+                      {clearableCount > 0 && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="h-6 gap-1 text-[10.5px]"
+                          disabled={forgettingHost === H || restoringHost === H}
+                          onClick={() => void onForgetStopped(H)}
+                          data-testid="clear-stopped"
+                        >
+                          {forgettingHost === H ? 'Clearing…' : `Clear stopped (${clearableCount})`}
+                        </Button>
+                      )}
                     </div>
                   ) : undefined,
                 })}

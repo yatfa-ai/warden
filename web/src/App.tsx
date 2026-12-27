@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { streamApi } from '@/lib/stream';
 import { postJson, fetchBounded, pollerFetchOptions } from '@/lib/api';
 import { summarizeRestoreStopped, describeRestoreAll } from '@/lib/restoreStopped';
+import { summarizeForgetStopped, describeForgetStopped } from '@/lib/forgetStopped';
 import { mergeRecentlyClosed, type RecentlyClosedEntry } from '@/lib/storage';
 import { mergeHostList } from '@/lib/hostList';
 import { useWatchCatchup } from '@/lib/useWatchCatchup';
@@ -1038,6 +1039,51 @@ function App() {
     [restoreAllHost, chats],
   );
 
+  // "Clear stopped" on a host's stopped group (WARDEN-2288, roadmap WARDEN-2231): one POST
+  // forgets every confirmed-dead saved chat of the host (the server re-probes each and never
+  // touches a running or unreachable one). Then a catalog refresh + one discover of the host
+  // so the cleared rows leave `chats`. Busy state is driven by the REAL POST leg, like Restore all.
+  const forgettingStoppedRef = useRef(false);
+  const [forgettingStoppedHost, setForgettingStoppedHost] = useState<string | null>(null);
+  const forgetStopped = useCallback(async (host: string) => {
+    if (forgettingStoppedRef.current) return;
+    forgettingStoppedRef.current = true;
+    setForgettingStoppedHost(host);
+    try {
+      const result = await postJson('/api/forget-stopped', { host });
+      if (!result.ok) {
+        if (readNotificationPrefs().notifyErrors) toast.error(result.error || 'Failed to clear stopped chats');
+        return;
+      }
+      const summary = summarizeForgetStopped(result.data);
+      void refresh();
+      void discoverHost(host).catch(() => {});
+      const { variant, message } = summary.toast;
+      if (variant === 'success') {
+        if (readNotificationPrefs().notifyChatOps) toast.success(message);
+      } else if (readNotificationPrefs().notifyErrors) {
+        if (variant === 'warning') toast.warning(message); else toast.error(message);
+      }
+    } finally {
+      forgettingStoppedRef.current = false;
+      setForgettingStoppedHost(null);
+    }
+  }, [refresh, discoverHost, readNotificationPrefs]);
+
+  // "Clear stopped" always asks once (WARDEN-2288): a bulk clear is destructive, but it is
+  // deliberately NOT gated by the "Confirm before destructive actions" preference (no predicate).
+  const {
+    target: forgetStoppedHost,
+    request: requestForgetStopped,
+    confirm: confirmForgetStopped,
+    cancel: cancelForgetStopped,
+  } = useConfirmTarget(forgetStopped);
+  // Counts come from the host's FULL chat list (never the sidebar's search-filtered one).
+  const forgetStoppedPreview = useMemo(
+    () => (forgetStoppedHost === null ? null : describeForgetStopped(chats, forgetStoppedHost)),
+    [forgetStoppedHost, chats],
+  );
+
   // Save a closed TEMPORARY session from the recently-closed flyout (WARDEN-1422):
   // promote it to persistent — it moves into its host's saved list, and its
   // accident-insurance entry leaves the list (it is no longer a closed temp).
@@ -1397,6 +1443,8 @@ function App() {
               onRespawn={respawnChat}
               onRespawnStopped={requestRestoreAll}
               restoringStoppedHost={restoringStoppedHost}
+              onForgetStopped={requestForgetStopped}
+              forgettingStoppedHost={forgettingStoppedHost}
               onKill={requestKill}
               onRename={renameChat}
               onRefresh={refresh}
@@ -1473,6 +1521,16 @@ function App() {
         confirmLabel={`Restore ${restoreAllPreview?.total ?? 0} ${restoreAllPreview?.total === 1 ? 'chat' : 'chats'}`}
         cancelLabel="Cancel"
         onConfirm={confirmRestoreAll}
+      />
+      <ConfirmDialog
+        open={forgetStoppedHost !== null}
+        onOpenChange={(o) => { if (!o) cancelForgetStopped(); }}
+        title="Clear stopped chats?"
+        description={forgetStoppedPreview?.message}
+        confirmLabel={`Clear ${forgetStoppedPreview?.total ?? 0} ${forgetStoppedPreview?.total === 1 ? 'chat' : 'chats'}`}
+        cancelLabel="Cancel"
+        destructive
+        onConfirm={confirmForgetStopped}
       />
       <ConfirmDialog
         open={forceKillTarget !== null}
