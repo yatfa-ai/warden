@@ -92,12 +92,15 @@ test('prepareYatfaPane: passes the id, returns src verbatim, maps reasons, never
   const seen = [];
   const bridge = (reply) => ({ wardenWindow: { prepareYatfaPane: async (id) => { seen.push(id); if (reply instanceof Error) throw reply; return reply; } } });
   const SRC = `https://yatfa.example.com/warden/agents/${A1}/session`;
-  assert.deepEqual(await withWindow(bridge({ ok: true, src: SRC }), () => E.prepareYatfaPane(A1)), { ok: true, src: SRC });
+  const PART = `yatfa-pane:${A1}`;
+  assert.deepEqual(await withWindow(bridge({ ok: true, src: SRC, partition: PART }), () => E.prepareYatfaPane(A1)), { ok: true, src: SRC, partition: PART });
   assert.deepEqual(seen, [A1]);
   for (const reason of ['feature_off', 'not_connected', 'failed']) {
     assert.deepEqual(await withWindow(bridge({ ok: false, reason }), () => E.prepareYatfaPane(A1)), { ok: false, reason });
   }
-  for (const odd of [null, undefined, 'x', { ok: true }, { ok: true, src: '' }, { ok: true, src: 7 }, { ok: false, reason: 'weird' }, { ok: false }, new Error('boom')]) {
+  for (const odd of [null, undefined, 'x', { ok: true }, { ok: true, src: '' }, { ok: true, src: 7 }, { ok: true, src: SRC }, { ok: true, src: SRC, partition: '' },
+    { ok: true, src: SRC, partition: 7 }, { ok: true, src: SRC, partition: `persist:${PART}` }, { ok: true, src: SRC, partition: 'persist:shared' },
+    { ok: true, src: SRC, partition: 'yatfa-pane:abc' }, { ok: true, src: SRC, partition: `${PART}x` }, { ok: true, src: SRC, partition: ` ${PART}` }, { ok: false, reason: 'weird' }, { ok: false }, new Error('boom')]) {
     assert.deepEqual(await withWindow(bridge(odd), () => E.prepareYatfaPane(A1)), { ok: false, reason: 'failed' }, String(odd));
   }
 });
@@ -149,10 +152,14 @@ test('PaneGrid branches on the helper, closes via onClose only, and the tile get
   // Comments are prose about the contract (they name tokens and the URL shape); the guard reads code only.
   const tile = read('src/components/YatfaSessionTile.tsx').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   assert.equal((tile.match(/<webview /g) ?? []).length, 1);
-  assert.match(tile, /<webview src=\{state\.src\}/);
+  // WARDEN-2297: the partition is an attribute of the web view (a guest joins the session named when it is created),
+  // taken from the prepare state, before src, and never built in the renderer.
+  assert.match(tile, /<webview partition=\{state\.partition\} src=\{state\.src\}/);
+  assert.doesNotMatch(tile, /yatfa-pane:|persist:/);
   assert.match(tile, /prepareYatfaPane\(agentId\)/);
   assert.doesNotMatch(tile, /token|Authorization|\/warden\/agents|https?:\/\/|api\/kill|fetch\(/i);
-  assert.doesNotMatch(tile, /allowpopups|preload|nodeintegration|partition/i);
+  assert.doesNotMatch(tile, /allowpopups|preload|nodeintegration/i);
+  assert.deepEqual(tile.match(/\bpartition\b[^,}]*/g).map((x) => x.trim()), ['partition: string', 'partition: r.partition', 'partition={state.partition'], 'every partition use is a pass-through of the prepare result');
 });
 
 test('<webview is rendered only by YatfaSessionTile; a close never reaches /api/kill', () => {

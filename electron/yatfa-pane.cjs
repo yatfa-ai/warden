@@ -20,11 +20,12 @@
 //                        so a disconnect takes effect on the next one.
 //   * guardPane          the pane can never be navigated away from its URL; any
 //                        other http(s) target opens in the system browser.
-//   * vetPaneAttach      a <webview> attach is allowed only for that exact URL,
-//                        with any renderer-supplied preload/nodeintegration
-//                        stripped, Warden's own guest preload (yatfa-pane-preload.cjs)
-//                        the only preload, sandbox and context isolation on and a
-//                        non-persistent per-pane partition.
+//   * panePartition     the one non-persistent per-pane partition string.
+//   * vetPaneAttach      a <webview> attach is allowed only for that exact URL
+//                        and that exact partition (checked, not assigned), with any
+//                        renderer-supplied preload/nodeintegration stripped,
+//                        Warden's own guest preload (yatfa-pane-preload.cjs) the
+//                        only preload, sandbox and context isolation on.
 //   * createPaneCredentialClient   main's side of the credential handoff.
 //
 // CREDENTIAL HANDOFF (fork IPC, same channel as the cipher):
@@ -72,6 +73,16 @@ function paneUrl(origin, agentId) {
   if (!o) return null;
   if (typeof agentId !== 'string' || !UUID_RE.test(agentId)) return null;
   return `${o}/warden/agents/${agentId}/session`;
+}
+
+// The ONE place a pane's partition string is produced (WARDEN-2297). No
+// `persist:` prefix => in-memory, never on disk; one partition per agent so the
+// bearer hook installed on it can only ever serve that pane. Null for anything
+// that is not a canonical agent UUID. The renderer passes the string through
+// verbatim to the web view's `partition` attribute and never builds it.
+function panePartition(agentId) {
+  if (typeof agentId !== 'string' || !UUID_RE.test(agentId)) return null;
+  return `yatfa-pane:${agentId}`;
 }
 
 function sameHref(a, b) {
@@ -161,6 +172,13 @@ function guardPane(webContents, { paneUrl: pinned, openExternal } = {}) {
 // `webPreferences` (optional) the one Electron lets the handler edit; both are
 // edited in place. Returns { ok:true, agentId, partition } or { ok:false, reason }
 // — on `ok:false` the caller must preventDefault the attach.
+//
+// The partition is CHECKED, never assigned (WARDEN-2297): a guest attaches to the
+// session its `partition` attribute named when the web view was created, and
+// editing `params.partition` inside will-attach-webview does not move it, so the
+// bearer hook installed on that edited session never saw the pane's requests. The
+// tile therefore sets the attribute (value from preparePane), and a missing,
+// `persist:` or another agent's partition is refused here instead of papered over.
 function vetPaneAttach(params, { expectedPaneUrl, webPreferences } = {}) {
   if (!params || typeof params !== 'object' || typeof expectedPaneUrl !== 'string') {
     return { ok: false, reason: 'bad_params' };
@@ -178,13 +196,15 @@ function vetPaneAttach(params, { expectedPaneUrl, webPreferences } = {}) {
   if (!m || u.search || u.hash || u.username || u.password || paneUrl(u.origin, m[1]) !== expectedPaneUrl) {
     return { ok: false, reason: 'wrong_src' };
   }
-  const partition = `yatfa-pane:${m[1]}`; // no `persist:` prefix => in-memory, never on disk
+  const partition = panePartition(m[1]);
+  if (typeof params.partition !== 'string' || params.partition !== partition) {
+    return { ok: false, reason: 'wrong_partition' };
+  }
   delete params.preload;
   delete params.nodeintegration;
   delete params.nodeintegrationinsubframes;
   delete params.disablewebsecurity;
   delete params.allowpopups;
-  params.partition = partition;
   if (webPreferences && typeof webPreferences === 'object') {
     delete webPreferences.preloadURL;
     // The renderer's preload is gone; the one Warden-owned guest preload (it
@@ -253,8 +273,8 @@ function createPaneCredentialClient({ send, timeoutMs = 5000 } = {}) {
 // renderer cannot build a pane URL itself (it does not know the yatfa origin), and
 // main's synchronous will-attach-webview vet only knows the origin AFTER a
 // credential reply, so the tile asks main FIRST. `request` is the credential
-// client's request(). Resolves { ok:true, origin, src } (main learns `origin`;
-// the renderer gets only `src`) or { ok:false, reason } with reason one of
+// client's request(). Resolves { ok:true, origin, src, partition } (main learns
+// `origin`; the renderer gets only `src` and `partition`) or { ok:false, reason } with reason one of
 // 'feature_off' | 'not_connected' | 'failed'. The credential reply carries a
 // token; it is read here only to learn the origin and is NEVER copied into the
 // result, a reason, or a log.
@@ -270,7 +290,8 @@ async function preparePane({ request, agentId } = {}) {
   }
   if (r && r.ok === true) {
     const src = paneUrl(r.origin, agentId);
-    return src ? { ok: true, origin: r.origin, src } : { ok: false, reason: 'failed' };
+    const partition = panePartition(agentId);
+    return src && partition ? { ok: true, origin: r.origin, src, partition } : { ok: false, reason: 'failed' };
   }
   const reason = r && (r.reason === 'feature_off' || r.reason === 'not_connected') ? r.reason : 'failed';
   return { ok: false, reason };
@@ -278,6 +299,7 @@ async function preparePane({ request, agentId } = {}) {
 
 module.exports = {
   paneUrl,
+  panePartition,
   preparePane,
   installPaneAuth,
   guardPane,

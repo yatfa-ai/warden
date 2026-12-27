@@ -5,7 +5,9 @@
 // This component NEVER builds the URL and NEVER sees a token: it asks Electron
 // main to prepare the pane (`prepareYatfaPane`), which teaches main the yatfa
 // origin BEFORE the attach (main vets the attach synchronously) and hands back
-// the exact `src`, used verbatim. The bearer is attached by main to requests for
+// the exact `src` and the pane's `partition`, both used verbatim (the partition
+// must be an attribute of the web view when it is created: a guest joins that
+// session, and the bearer hook lives on it — main refuses any other). The bearer is attached by main to requests for
 // that origin only. Closing the tile only removes the pane — no chat, tmux
 // session or kill is involved (App.closePane, never /api/kill).
 //
@@ -41,7 +43,7 @@ import { yatfaSessionPaneNotice, yatfaSessionPaneName, type YatfaSessionPaneFail
 
 type TileState =
   | { kind: 'preparing' }
-  | { kind: 'ready'; src: string }
+  | { kind: 'ready'; src: string; partition: string }
   | { kind: 'unavailable'; reason: YatfaSessionPaneFailure };
 
 // The state dot for what the pane reports about its agent.
@@ -96,7 +98,7 @@ export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocu
     sentRef.current = null;
     void prepareYatfaPane(agentId).then((r) => {
       if (cancelled) return;
-      setState(r.ok ? { kind: 'ready', src: r.src } : { kind: 'unavailable', reason: r.reason });
+      setState(r.ok ? { kind: 'ready', src: r.src, partition: r.partition } : { kind: 'unavailable', reason: r.reason });
     });
     return () => { cancelled = true; };
   }, [agentId, attempt]);
@@ -184,7 +186,7 @@ export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocu
           </button>
         </div>
       ) : state.kind === 'ready' ? (
-        <webview src={state.src} ref={webviewRef} className="flex-1 min-h-0 w-full" data-testid="yatfa-session-webview" />
+        <webview partition={state.partition} src={state.src} ref={webviewRef} className="flex-1 min-h-0 w-full" data-testid="yatfa-session-webview" />
       ) : (
         <div className="flex flex-1 min-h-0 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground" data-testid="yatfa-session-notice">
           {state.kind === 'preparing' ? (

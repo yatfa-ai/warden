@@ -18,7 +18,8 @@ const URL_ = `${ORIGIN}/warden/agents/${AGENT}/session`;
 describe('preparePane', () => {
   test('origin known: src equals paneUrl(origin, id), the origin is handed to main, no token appears', async () => {
     const r = await pane.preparePane({ request: async () => ({ ok: true, origin: ORIGIN, token: TOKEN }), agentId: AGENT });
-    assert.deepEqual(r, { ok: true, origin: ORIGIN, src: URL_ });
+    assert.deepEqual(r, { ok: true, origin: ORIGIN, src: URL_, partition: pane.panePartition(AGENT) });
+    assert.equal(r.partition, `yatfa-pane:${AGENT}`);
     assert.equal(r.src, pane.paneUrl(ORIGIN, AGENT));
     assert.ok(!JSON.stringify(r).includes(TOKEN));
   });
@@ -69,7 +70,7 @@ describe('preparePane', () => {
     client.handleMessage({ type: pane.PANE_REPLY_TYPE, id: sent[0].id, ok: true, origin: ORIGIN, token: TOKEN });
     const r = await p;
     assert.equal(r.src, URL_);
-    const params = { src: r.src };
+    const params = { src: r.src, partition: r.partition };
     assert.equal(pane.vetPaneAttach(params, { expectedPaneUrl: pane.paneUrl(r.origin, AGENT) }).ok, true);
   });
 
@@ -97,13 +98,13 @@ describe('wiring source guards', () => {
     assert.match(main, /yatfaPane\.vetPaneAttach\(params, \{ expectedPaneUrl: expected, webPreferences \}\)/);
   });
 
-  test('the prepare handler returns only ok/src/reason and learns the origin from preparePane', () => {
+  test('the prepare handler returns only ok/src/partition/reason and learns the origin from preparePane', () => {
     const i = main.indexOf("ipcMain.handle('yatfa-pane:prepare'");
     assert.ok(i > 0);
     const block = main.slice(i, main.indexOf('\n});', i));
     assert.match(block, /yatfaPane\.preparePane\(/);
     assert.match(block, /yatfaPaneOrigin = r\.origin/);
-    assert.match(block, /return \{ ok: true, src: r\.src \}/);
+    assert.match(block, /return \{ ok: true, src: r\.src, partition: r\.partition \}/);
     assert.match(block, /return \{ ok: false, reason: r\.reason \}/);
     assert.doesNotMatch(block, /token|console\./);
   });
