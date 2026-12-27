@@ -31,6 +31,12 @@ const STATUS_TYPE = 'yatfa-cipher-status';
 const REQUEST_TYPE = 'yatfa-cipher-request';
 const REPLY_TYPE = 'yatfa-cipher-reply';
 
+// WARDEN-2282 — the yatfa Session-pane credential handoff rides the same fork
+// channel; its message types live next to the cipher ones so the protocol names
+// sit in one place. The handoff itself is electron/yatfa-pane.cjs.
+const PANE_REQUEST_TYPE = 'yatfa-pane-credential-request';
+const PANE_REPLY_TYPE = 'yatfa-pane-credential-reply';
+
 // Linux backends that are a real secret store. Allowlist, not denylist: an
 // unrecognised future name is reported unavailable (file fallback) rather than
 // overclaimed as a keychain.
@@ -105,4 +111,6 @@ module.exports = {
   STATUS_TYPE,
   REQUEST_TYPE,
   REPLY_TYPE,
+  PANE_REQUEST_TYPE,
+  PANE_REPLY_TYPE,
 };

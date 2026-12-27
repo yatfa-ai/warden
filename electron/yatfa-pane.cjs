@@ -1,0 +1,249 @@
+'use strict';
+// The Electron-main half of hosting a yatfa Session pane (WARDEN-2282; contract
+// WARDEN-2237 sections 7.2 and 7.4).
+//
+// WHY THIS FILE EXISTS. The Session pane is a normal web page on the yatfa
+// origin that has NO sign-in and NO cookie: Warden must attach the personal
+// `wdn_` bearer to every request the pane's web view makes to the yatfa origin,
+// and to nothing else. Everything that must be CORRECT about that lives here as
+// pure functions with the Electron objects (session, webContents) and the IPC
+// channel INJECTED — no `require('electron')` — so `node --test` can exercise
+// it (same split as yatfa-cipher.cjs / external-nav.cjs). main.cjs wires the
+// real objects.
+//
+// WHAT IT GUARANTEES:
+//   * paneUrl            the one URL a pane may show (canonical agent UUID,
+//                        bare http(s) origin) — anything else is null.
+//   * installPaneAuth    the bearer goes to requests whose origin is EXACTLY the
+//                        yatfa origin (re-checked inside the callback, not just
+//                        in the `urls` filter), the token is fetched per request
+//                        so a disconnect takes effect on the next one.
+//   * guardPane          the pane can never be navigated away from its URL; any
+//                        other http(s) target opens in the system browser.
+//   * vetPaneAttach      a <webview> attach is allowed only for that exact URL,
+//                        with preload/nodeintegration stripped, context
+//                        isolation on and a non-persistent per-pane partition.
+//   * createPaneCredentialClient   main's side of the credential handoff.
+//
+// CREDENTIAL HANDOFF (fork IPC, same channel as the cipher):
+//   main  -> child : { type:'yatfa-pane-credential-request', id }
+//   child -> main  : { type:'yatfa-pane-credential-reply', id, ok:true, origin, token }
+//                  | { type:'yatfa-pane-credential-reply', id, ok:false, reason }
+//   reason: 'feature_off' | 'not_connected'. (The child half is
+//   src/yatfaPaneCredential.js.)
+//
+// NEVER-LEAK RULES: nothing here logs, and no error message or reason ever
+// carries a token. The token lives in memory only for the request that needs it.
+
+const { classifyNavigation } = require('./external-nav.cjs');
+const { PANE_REQUEST_TYPE, PANE_REPLY_TYPE } = require('./yatfa-cipher.cjs');
+
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PANE_PATH_RE = /^\/warden\/agents\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/session$/i;
+// A bearer is printable ASCII with no whitespace: anything else could smuggle a
+// second header line, so it is treated as "no token".
+const TOKEN_RE = /^[\x21-\x7e]+$/;
+
+// The yatfa origin as a bare http(s) origin string, or null. Exactly what
+// `new URL(x).origin` would print: no path, userinfo, query, hash or other scheme.
+function bareOrigin(origin) {
+  if (typeof origin !== 'string' || origin.length === 0) return null;
+  let u;
+  try {
+    u = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  if (u.origin === 'null' || u.origin !== origin) return null;
+  return u.origin;
+}
+
+function paneUrl(origin, agentId) {
+  const o = bareOrigin(origin);
+  if (!o) return null;
+  if (typeof agentId !== 'string' || !UUID_RE.test(agentId)) return null;
+  return `${o}/warden/agents/${agentId}/session`;
+}
+
+function sameHref(a, b) {
+  try {
+    return new URL(String(a)).href === new URL(String(b)).href;
+  } catch {
+    return false;
+  }
+}
+
+function usableToken(token) {
+  return typeof token === 'string' && TOKEN_RE.test(token) ? token : null;
+}
+
+function isThenable(v) {
+  return v !== null && typeof v === 'object' && typeof v.then === 'function';
+}
+
+// Attach `Authorization: Bearer <token>` to requests to `origin`, and only those.
+// Returns true when the hook was installed, false when `origin` is not a bare
+// http(s) origin (nothing is installed).
+function installPaneAuth(session, { origin, getToken } = {}) {
+  const o = bareOrigin(origin);
+  if (!o || !session || !session.webRequest || typeof session.webRequest.onBeforeSendHeaders !== 'function') {
+    return false;
+  }
+  if (typeof getToken !== 'function') return false;
+
+  session.webRequest.onBeforeSendHeaders({ urls: [`${o}/*`] }, (details, callback) => {
+    let done = false;
+    const finish = (token) => {
+      if (done) return;
+      done = true;
+      const headers = { ...(details && details.requestHeaders ? details.requestHeaders : {}) };
+      let sameOrigin = false;
+      try {
+        sameOrigin = new URL(details.url).origin === o;
+      } catch {
+        sameOrigin = false;
+      }
+      const t = sameOrigin ? usableToken(token) : null;
+      if (t) {
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === 'authorization') delete headers[k];
+        }
+        headers.Authorization = `Bearer ${t}`;
+      }
+      callback({ requestHeaders: headers });
+    };
+    try {
+      const got = getToken();
+      if (isThenable(got)) got.then(finish, () => finish(null));
+      else finish(got);
+    } catch {
+      finish(null);
+    }
+  });
+  return true;
+}
+
+// Pin a pane's webContents to ONE url (contract 7.4). window.open and any
+// navigation that is not exactly `paneUrl` never happen in the pane: http(s)
+// targets go to the system browser, everything else is dropped.
+function guardPane(webContents, { paneUrl: pinned, openExternal } = {}) {
+  const external = (url) => {
+    if (classifyNavigation(url, null) === 'external' && typeof openExternal === 'function') {
+      try { openExternal(url); } catch { /* never the pane's problem */ }
+    }
+  };
+  webContents.setWindowOpenHandler(({ url }) => {
+    external(url);
+    return { action: 'deny' };
+  });
+  // Electron >= 25 passes a details object as the first argument (`.url`); the
+  // legacy form passes (event, url). Accept both.
+  const guard = (event, legacyUrl) => {
+    const url = typeof legacyUrl === 'string' ? legacyUrl : event && event.url;
+    if (typeof url === 'string' && pinned && sameHref(url, pinned)) return;
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    external(url);
+  };
+  webContents.on('will-navigate', guard);
+  webContents.on('will-redirect', guard);
+}
+
+// Vet a `will-attach-webview`. `params` is the attach's params object and
+// `webPreferences` (optional) the one Electron lets the handler edit; both are
+// edited in place. Returns { ok:true, agentId, partition } or { ok:false, reason }
+// — on `ok:false` the caller must preventDefault the attach.
+function vetPaneAttach(params, { expectedPaneUrl, webPreferences } = {}) {
+  if (!params || typeof params !== 'object' || typeof expectedPaneUrl !== 'string') {
+    return { ok: false, reason: 'bad_params' };
+  }
+  if (typeof params.src !== 'string' || params.src !== expectedPaneUrl) {
+    return { ok: false, reason: 'wrong_src' };
+  }
+  let u;
+  try {
+    u = new URL(expectedPaneUrl);
+  } catch {
+    return { ok: false, reason: 'wrong_src' };
+  }
+  const m = PANE_PATH_RE.exec(u.pathname);
+  if (!m || u.search || u.hash || u.username || u.password || paneUrl(u.origin, m[1]) !== expectedPaneUrl) {
+    return { ok: false, reason: 'wrong_src' };
+  }
+  const partition = `yatfa-pane:${m[1]}`; // no `persist:` prefix => in-memory, never on disk
+  delete params.preload;
+  delete params.nodeintegration;
+  delete params.nodeintegrationinsubframes;
+  delete params.disablewebsecurity;
+  delete params.allowpopups;
+  params.partition = partition;
+  if (webPreferences && typeof webPreferences === 'object') {
+    delete webPreferences.preload;
+    delete webPreferences.preloadURL;
+    webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
+  }
+  return { ok: true, agentId: m[1], partition };
+}
+
+// Main's side of the credential handoff. `send(msg)` posts to the server child.
+// request() -> Promise<{ ok:true, origin, token } | { ok:false, reason }>; it
+// never rejects and never carries a token in a reason. handleMessage(msg)
+// consumes a child message and returns true when it was a pane reply.
+function createPaneCredentialClient({ send, timeoutMs = 5000 } = {}) {
+  const pending = new Map();
+  let seq = 0;
+
+  function request() {
+    if (typeof send !== 'function') return Promise.resolve({ ok: false, reason: 'no_channel' });
+    return new Promise((resolve) => {
+      const id = `p${++seq}`;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        resolve({ ok: false, reason: 'timeout' });
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      pending.set(id, { resolve, timer });
+      try {
+        send({ type: PANE_REQUEST_TYPE, id });
+      } catch {
+        pending.delete(id);
+        clearTimeout(timer);
+        resolve({ ok: false, reason: 'no_channel' });
+      }
+    });
+  }
+
+  function handleMessage(msg) {
+    if (!msg || typeof msg !== 'object' || msg.type !== PANE_REPLY_TYPE) return false;
+    const p = pending.get(msg.id);
+    if (!p) return true;
+    pending.delete(msg.id);
+    clearTimeout(p.timer);
+    if (msg.ok === true && bareOrigin(msg.origin) && usableToken(msg.token)) {
+      p.resolve({ ok: true, origin: msg.origin, token: msg.token });
+    } else {
+      const reason = msg.ok === false && (msg.reason === 'feature_off' || msg.reason === 'not_connected')
+        ? msg.reason
+        : 'failed';
+      p.resolve({ ok: false, reason });
+    }
+    return true;
+  }
+
+  return { request, handleMessage };
+}
+
+module.exports = {
+  paneUrl,
+  installPaneAuth,
+  guardPane,
+  vetPaneAttach,
+  createPaneCredentialClient,
+  PANE_REQUEST_TYPE,
+  PANE_REPLY_TYPE,
+};
