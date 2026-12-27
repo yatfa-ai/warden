@@ -1649,13 +1649,13 @@ async function refreshYatfaPaneOrigin() {
 
 // WARDEN-2286 — the renderer asks for a pane's URL BEFORE it renders the
 // <webview>, because the attach vet below is synchronous and only knows the yatfa
-// origin once a credential reply has been seen. Returns { ok:true, src } or
+// origin once a credential reply has been seen. Returns { ok:true, src, partition } or
 // { ok:false, reason }; never a token (preparePane keeps it out of the result).
 ipcMain.handle('yatfa-pane:prepare', async (_event, agentId) => {
   const r = await yatfaPane.preparePane({ request: () => yatfaPaneCredentials.request(), agentId });
   if (r.ok) {
     yatfaPaneOrigin = r.origin;
-    return { ok: true, src: r.src };
+    return { ok: true, src: r.src, partition: r.partition };
   }
   yatfaPaneOrigin = null;
   return { ok: false, reason: r.reason };

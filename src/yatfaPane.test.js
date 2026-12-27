@@ -259,16 +259,16 @@ describe('vetPaneAttach', () => {
     }
   });
 
-  test('preload and nodeintegration are stripped, isolation forced, partition pinned and non-persistent', () => {
+  test('preload and nodeintegration are stripped, isolation forced, the pane partition checked (not assigned) and non-persistent', () => {
     const params = {
       src: URL_, preload: 'file:///evil.js', nodeintegration: 'true', nodeintegrationinsubframes: 'true',
-      disablewebsecurity: 'true', allowpopups: 'true', partition: 'persist:shared',
+      disablewebsecurity: 'true', allowpopups: 'true', partition: pane.panePartition(AGENT),
     };
     const prefs = { preload: '/p.js', preloadURL: 'file:///p.js', nodeIntegration: true, nodeIntegrationInSubFrames: true, contextIsolation: false, webSecurity: false, allowRunningInsecureContent: true };
     const r = pane.vetPaneAttach(params, { expectedPaneUrl: URL_, webPreferences: prefs });
     assert.deepEqual(r, { ok: true, agentId: AGENT, partition: `yatfa-pane:${AGENT}` });
     assert.equal(params.src, URL_);
-    assert.equal(params.partition, `yatfa-pane:${AGENT}`);
+    assert.equal(params.partition, `yatfa-pane:${AGENT}`); // left exactly as the web view was created with
     assert.ok(!params.partition.startsWith('persist:'));
     for (const k of ['preload', 'nodeintegration', 'nodeintegrationinsubframes', 'disablewebsecurity', 'allowpopups']) {
       assert.equal(k in params, false, k);
@@ -286,12 +286,44 @@ describe('vetPaneAttach', () => {
   });
 });
 
+describe('pane partition (WARDEN-2297)', () => {
+  const URL_ = `${ORIGIN}/warden/agents/${AGENT}/session`;
+  const OTHER = 'bbbbbbbb-0000-4000-8000-000000000002';
+
+  test('panePartition is yatfa-pane:<uuid>, never persistent, and refuses a non-UUID', () => {
+    assert.equal(pane.panePartition(AGENT), `yatfa-pane:${AGENT}`);
+    assert.ok(!pane.panePartition(AGENT).startsWith('persist:'));
+    for (const bad of ['', 'a1', `${AGENT}/x`, `${AGENT}\n`, `persist:${AGENT}`, 42, null, undefined, {}]) {
+      assert.equal(pane.panePartition(bad), null, String(bad));
+    }
+  });
+
+  test('a missing, persistent, shared or another agent\'s partition is refused as wrong_partition and nothing is edited', () => {
+    for (const partition of [undefined, '', 'persist:shared', `persist:yatfa-pane:${AGENT}`, `yatfa-pane:${OTHER}`, 'yatfa-pane:', 7]) {
+      const params = { src: URL_, preload: '/x.js' };
+      if (partition !== undefined) params.partition = partition;
+      const prefs = { preload: '/p.js' };
+      const r = pane.vetPaneAttach(params, { expectedPaneUrl: URL_, webPreferences: prefs });
+      assert.deepEqual(r, { ok: false, reason: 'wrong_partition' }, String(partition));
+      assert.equal(params.partition, partition, 'the vet never overwrites the partition');
+      assert.equal(params.preload, '/x.js');
+      assert.deepEqual(prefs, { preload: '/p.js' });
+    }
+  });
+
+  test('the exact pane partition is accepted and left unchanged', () => {
+    const params = { src: URL_, partition: pane.panePartition(AGENT) };
+    assert.deepEqual(pane.vetPaneAttach(params, { expectedPaneUrl: URL_ }), { ok: true, agentId: AGENT, partition: `yatfa-pane:${AGENT}` });
+    assert.equal(params.partition, `yatfa-pane:${AGENT}`);
+  });
+});
+
 describe('guest preload path (WARDEN-2290)', () => {
   const URL_ = `${ORIGIN}/warden/agents/${AGENT}/session`;
 
   test('webPreferences.preload is the fixed Warden preload: absolute, existing, inside electron/', () => {
     const prefs = {};
-    const r = pane.vetPaneAttach({ src: URL_, preload: 'file:///evil.js' }, { expectedPaneUrl: URL_, webPreferences: prefs });
+    const r = pane.vetPaneAttach({ src: URL_, partition: pane.panePartition(AGENT), preload: 'file:///evil.js' }, { expectedPaneUrl: URL_, webPreferences: prefs });
     assert.equal(r.ok, true);
     assert.equal(prefs.preload, pane.PANE_GUEST_PRELOAD);
     assert.ok(path.isAbsolute(prefs.preload));
@@ -302,7 +334,7 @@ describe('guest preload path (WARDEN-2290)', () => {
 
   test('a renderer-supplied preload (params and webPreferences) never survives, and the hardening flags hold', () => {
     for (const evil of ['/tmp/evil.js', 'file:///evil.js', '../preload.cjs', '']) {
-      const params = { src: URL_, preload: evil };
+      const params = { src: URL_, partition: pane.panePartition(AGENT), preload: evil };
       const prefs = { preload: evil, preloadURL: evil, sandbox: false, contextIsolation: false, nodeIntegration: true };
       assert.equal(pane.vetPaneAttach(params, { expectedPaneUrl: URL_, webPreferences: prefs }).ok, true);
       assert.equal('preload' in params, false, evil);

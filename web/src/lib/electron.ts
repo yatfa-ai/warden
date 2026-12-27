@@ -647,26 +647,33 @@ export function onUpdateState(cb: (s: UpdateState) => void): () => void {
 
 // WARDEN-2286 — the result of asking Electron main to prepare a yatfa Session
 // pane. `src` is the exact URL for the webview, used verbatim; it never carries
-// a token. `no_desktop` is the web layer's own reason (no bridge: browser / dev /
+// a token. `partition` is the session partition the web view must be created
+// with (WARDEN-2297), passed through verbatim from main and accepted only in its
+// exact `yatfa-pane:<uuid>` shape. `no_desktop` is the web layer's own reason (no bridge: browser / dev /
 // smoke); the rest mirror the credential handoff in electron/yatfa-pane.cjs.
 export type PrepareYatfaPaneFailure = 'no_desktop' | 'feature_off' | 'not_connected' | 'failed';
 export type PrepareYatfaPaneResult =
-  | { ok: true; src: string }
+  | { ok: true; src: string; partition: string }
   | { ok: false; reason: PrepareYatfaPaneFailure };
 
 const PREPARE_FAILURES: readonly string[] = ['feature_off', 'not_connected', 'failed'];
+const PANE_PARTITION_RE = /^yatfa-pane:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Feature-detected like openExternalUrl: no bridge (or an older preload without
 // the method) resolves { ok:false, reason:'no_desktop' }. Never rejects; any
-// answer that is not a well-formed { ok:true, src:<string> } is 'failed'.
+// answer that is not a well-formed { ok:true, src:<string>, partition:<yatfa-pane:uuid> }
+// (a `persist:` or malformed partition included) is 'failed'.
 export async function prepareYatfaPane(agentId: string): Promise<PrepareYatfaPaneResult> {
   const b = bridge();
   if (!b || typeof b.prepareYatfaPane !== 'function') return { ok: false, reason: 'no_desktop' };
   try {
     const r = await b.prepareYatfaPane(agentId);
     if (r && typeof r === 'object') {
-      const o = r as { ok?: unknown; src?: unknown; reason?: unknown };
-      if (o.ok === true && typeof o.src === 'string' && o.src !== '') return { ok: true, src: o.src };
+      const o = r as { ok?: unknown; src?: unknown; partition?: unknown; reason?: unknown };
+      if (o.ok === true && typeof o.src === 'string' && o.src !== ''
+        && typeof o.partition === 'string' && PANE_PARTITION_RE.test(o.partition)) {
+        return { ok: true, src: o.src, partition: o.partition };
+      }
       if (o.ok === false && typeof o.reason === 'string' && PREPARE_FAILURES.includes(o.reason)) {
         return { ok: false, reason: o.reason as PrepareYatfaPaneFailure };
       }

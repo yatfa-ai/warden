@@ -104,7 +104,7 @@ test('reducePane: access_ended is terminal until a new prepare resets the view',
 test('tile source: the ipc-message listener is attached to the webview and removed again', () => {
   const tile = read('src/components/YatfaSessionTile.tsx').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   assert.match(tile, /webviewRef/);
-  assert.match(tile, /<webview src=\{state\.src\} ref=\{webviewRef\}/);
+  assert.match(tile, /<webview partition=\{state\.partition\} src=\{state\.src\} ref=\{webviewRef\}/);
   assert.match(tile, /addEventListener\('ipc-message', onIpc\)/);
   assert.match(tile, /removeEventListener\('ipc-message', onIpc\)/);
   assert.match(tile, /paneMessageFromIpc\(/);
@@ -126,7 +126,7 @@ test('tile source: access_ended renders Warden’s notice INSTEAD of the webview
   assert.equal((tile.match(/<webview /g) ?? []).length, 1);
   assert.match(tile, /waiting for you/);
   assert.match(tile, /onClose\(\)/);
-  assert.doesNotMatch(tile, /api\/kill|fetch\(|token|Authorization|preload|partition/i);
+  assert.doesNotMatch(tile, /api\/kill|fetch\(|token|Authorization|preload/i);
 });
 
 test('tile source: each reported state maps to a StatusDot tone and variant with a non-colour label', () => {
