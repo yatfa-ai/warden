@@ -161,7 +161,7 @@ const ROUTE_SEGMENTS = Object.freeze([
   'claude-session', 'claude-sessions', 'claude-sessions-all',
   'claude-sessions-search', 'collections', 'companion', 'config', 'connect',
   'cross-agent-diff', 'diagnostics',
-  'directives', 'disconnect', 'discover', 'file-exists', 'fleet', 'git-blame', 'git-branch',
+  'directives', 'disconnect', 'discover', 'file-exists', 'fleet', 'forget-stopped', 'git-blame', 'git-branch',
   'git-cat-file', 'git-conflict', 'git-diff', 'git-ls', 'git-log',
   'git-range-diff', 'git-reflog', 'git-remote', 'git-show', 'git-stash',
   'git-stash-show', 'git-status', 'health', 'hosts', 'key',

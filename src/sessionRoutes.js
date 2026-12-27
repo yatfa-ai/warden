@@ -9,7 +9,7 @@ import { appendEvent } from './activity.js';
 import { uninstallCompanion, recordCompanionUninstall } from './companion.js';
 
 // Session lifecycle routes (/api/rename, /api/save-session, /api/spawn, /api/resume,
-// /api/kill, /api/session-kill, /api/respawn, /api/respawn-stopped, /api/companion/uninstall) and their
+// /api/kill, /api/session-kill, /api/respawn, /api/respawn-stopped, /api/forget-stopped, /api/companion/uninstall) and their
 // helpers (resolveClaudeCmd, buildAndSpawn, appendEventSafe, NAME_RE), extracted
 // verbatim from server.js (WARDEN-1868). Injected: the live `cfg` object (mutated
 // in place), `local` (server.js's LOCAL const, aliased back inside the factory so
@@ -386,6 +386,61 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
       if (out.ok) restored.push(id); else failed.push({ id, error: out.error });
     }
     res.json({ ok: true, restored, skipped, failed });
+  });
+
+  // Clear a host's confirmed-dead saved chats from the catalog in one action
+  // (WARDEN-2284, roadmap WARDEN-2231) — the bulk sibling of /api/kill's catalog
+  // removal, and the destructive counterpart of /api/respawn-stopped above. Body
+  // { host } — REQUIRED: a destructive bulk action must name the machine, so a
+  // missing/blank host is a 400 (unlike respawn-stopped, never "all hosts").
+  // Considers only that host's non-temporary `tmux` entries; each is PROBED the
+  // way respawn-stopped probes it and only `session_dead` (the host answered and
+  // tmux says the session is absent) is ever cleared. A live session is skipped
+  // `running`; any other verdict (or a throwing probe) marks the host unreachable,
+  // skips the rest of that host as `unreachable` without further probes and clears
+  // NOTHING for it. Does NOT touch tmux, files or Claude session history (no
+  // killTmux): it only forgets catalog rows. All collected removals are ONE
+  // serialized mutateCatalog write (WARDEN-991 — N concurrent removals lose
+  // writes). There is a window of seconds between a probe and that write; a
+  // session that came back to life inside it is not lost — an untracked live tmux
+  // session is rediscovered as a temporary shell. No activity event is recorded:
+  // no existing activity type fits and this slice does not widen that schema.
+  router.post('/api/forget-stopped', async (req, res) => {
+    const host = typeof req.body?.host === 'string' ? req.body.host.trim() : '';
+    if (!host) return res.status(400).json({ error: 'host is required (name the machine whose stopped chats to clear)' });
+    let catalog;
+    try { catalog = await loadCatalog(); }
+    catch (e) { return res.status(500).json({ error: e.message }); }
+    const dead = [];
+    const cleared = [];
+    const skipped = [];
+    let unreachable = false;
+    for (const e of catalog) {
+      if (e.host !== host || e.kind !== 'tmux' || e.temporary) continue;
+      const id = `${e.host}:${e.session}`;
+      if (unreachable) { skipped.push({ id, reason: 'unreachable' }); continue; }
+      const chat = {
+        id, key: e.session, kind: 'tmux', host: e.host, container: null, session: e.session,
+        name: e.name || e.session, cwd: e.cwd, cmd: e.cmd,
+      };
+      let verdict;
+      try { verdict = classifyProbe(await probe(chat, cfg)); }
+      catch { verdict = 'host_unreachable'; }
+      if (verdict === null) { skipped.push({ id, reason: 'running' }); continue; }
+      if (verdict !== 'session_dead') {
+        unreachable = true;
+        skipped.push({ id, reason: 'unreachable' });
+        continue;
+      }
+      dead.push(e.session);
+      cleared.push(id);
+    }
+    if (dead.length) {
+      try {
+        await mutateCatalog((c) => c.filter((x) => !dead.some((session) => sameCatalogEntry(x, host, session))));
+      } catch (e) { return res.status(500).json({ error: e.message }); }
+    }
+    res.json({ ok: true, cleared, skipped });
   });
 
   // Remove warden's auto-bootstrapped companion binary from a remote host on

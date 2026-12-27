@@ -8,7 +8,7 @@ import express from 'express';
 // WARDEN-1918 — pins createSessionRouter (src/sessionRoutes.js, the human
 // session-lifecycle routes WARDEN-1868 moved out of server.js with no spec of
 // its own): /api/rename, /api/save-session, /api/spawn, /api/resume, /api/kill,
-// /api/session-kill and /api/respawn. The server-level suites reach these
+// /api/session-kill, /api/respawn and (WARDEN-2284) /api/forget-stopped. The server-level suites reach these
 // routes but leave the input validation, the exact catalog side effects, the
 // tmux kill/spawn ordering and the failure channels unasserted.
 //
@@ -644,6 +644,135 @@ describe('POST /api/respawn-stopped (WARDEN-2246)', () => {
     const r = await post('/api/respawn-stopped', {});
     assert.deepEqual(r.body.failed, [{ id: `${LOCAL}:p1`, error: 'tmux is not installed on remote' }]);
     assert.deepEqual(spawned(), []);
+  });
+});
+
+describe('POST /api/forget-stopped (WARDEN-2284)', () => {
+  const entry = (session, extra = {}) => ({ kind: 'tmux', host: LOCAL, session, name: session, cwd: '/tmp', cmd: 'bash', ...extra });
+  const sessionsLeft = async () => (await loadCatalog()).map((e) => `${e.host}:${e.session}`);
+
+  async function withProbe(probe) {
+    const app = express();
+    app.use(express.json());
+    app.use(createSessionRouter({
+      cfg, local: LOCAL, resolve, preflightTmux, probeSession: probe,
+      save: async () => {}, afterSave: () => {}, afterSaveDeps: {},
+    }));
+    let srv;
+    await new Promise((r) => { srv = app.listen(0, '127.0.0.1', r); });
+    const url = `http://127.0.0.1:${srv.address().port}/api/forget-stopped`;
+    return {
+      post: async (body) => {
+        const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+        return { status: res.status, body: await res.json() };
+      },
+      close: () => new Promise((r) => srv.close(r)),
+    };
+  }
+
+  // Count writes of the catalog file: atomicWriteJson renames its temp sibling
+  // over chats.json exactly once per saveCatalog.
+  async function countCatalogWrites(fn) {
+    const orig = fs.promises.rename;
+    let n = 0;
+    fs.promises.rename = async (from, to) => {
+      if (String(to).endsWith('chats.json')) n += 1;
+      return orig.call(fs.promises, from, to);
+    };
+    try { await fn(); } finally { fs.promises.rename = orig; }
+    return n;
+  }
+
+  it('clears the confirmed-dead entries and keeps a running one; never touches tmux', async () => {
+    await saveCatalog([entry('dead1'), entry('live'), entry('dead2', { cmd: '' })]);
+    markAlive('live');
+    const r = await post('/api/forget-stopped', { host: LOCAL });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, {
+      ok: true,
+      cleared: [`${LOCAL}:dead1`, `${LOCAL}:dead2`],
+      skipped: [{ id: `${LOCAL}:live`, reason: 'running' }],
+    });
+    assert.deepEqual(await sessionsLeft(), [`${LOCAL}:live`]);
+    assert.deepEqual(subcommands().filter((c) => c !== 'has-session'), []);
+    assert.equal(isAlive('live'), true);
+  });
+
+  it('leaves temporary, non-tmux and other hosts\' entries untouched (and unprobed)', async () => {
+    await saveCatalog([
+      entry('dead'),
+      entry('temp', { temporary: true }),
+      { kind: 'yatfa', host: LOCAL, session: 'agent', cmd: 'x' },
+      entry('elsewhere', { host: REMOTE }),
+    ]);
+    const probed = [];
+    const srv = await withProbe(async (chat) => {
+      probed.push(chat.id);
+      return { ok: false, code: 1, stdout: '', stderr: "can't find session" };
+    });
+    try {
+      const r = await srv.post({ host: LOCAL });
+      assert.deepEqual(r.body, { ok: true, cleared: [`${LOCAL}:dead`], skipped: [] });
+      assert.deepEqual(probed, [`${LOCAL}:dead`]);
+      assert.deepEqual(await sessionsLeft(), [`${LOCAL}:temp`, `${LOCAL}:agent`, `${REMOTE}:elsewhere`]);
+    } finally { await srv.close(); }
+  });
+
+  it('an unreachable host: probed once, nothing on it is cleared, every chat is skipped: unreachable', async () => {
+    await saveCatalog([entry('x1', { host: REMOTE }), entry('x2', { host: REMOTE }), entry('x3', { host: REMOTE }), entry('l1')]);
+    const probed = [];
+    const srv = await withProbe(async (chat) => {
+      probed.push(chat.id);
+      return { ok: false, code: -1, stdout: '', stderr: 'ssh: connect to host other.example port 22: Connection timed out' };
+    });
+    try {
+      const r = await srv.post({ host: REMOTE });
+      assert.deepEqual(r.body, {
+        ok: true,
+        cleared: [],
+        skipped: ['x1', 'x2', 'x3'].map((s) => ({ id: `${REMOTE}:${s}`, reason: 'unreachable' })),
+      });
+      assert.equal(probed.length, 1);
+      assert.equal((await sessionsLeft()).length, 4);
+    } finally { await srv.close(); }
+  });
+
+  it('a probe that throws is unreachable, never dead — nothing is cleared', async () => {
+    await saveCatalog([entry('t1')]);
+    const srv = await withProbe(async () => { throw new Error('boom'); });
+    try {
+      const r = await srv.post({ host: LOCAL });
+      assert.deepEqual(r.body, { ok: true, cleared: [], skipped: [{ id: `${LOCAL}:t1`, reason: 'unreachable' }] });
+      assert.deepEqual(await sessionsLeft(), [`${LOCAL}:t1`]);
+    } finally { await srv.close(); }
+  });
+
+  it('400s without writing when host is missing, blank or not a string', async () => {
+    await saveCatalog([entry('dead')]);
+    for (const body of [{}, { host: '' }, { host: '   ' }, { host: 5 }, { host: null }]) {
+      const r = await post('/api/forget-stopped', body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.match(r.body.error, /host is required/);
+    }
+    assert.deepEqual(await sessionsLeft(), [`${LOCAL}:dead`]);
+  });
+
+  it('removes N dead chats with exactly ONE catalog write', async () => {
+    await saveCatalog(['a', 'b', 'c', 'd', 'e'].map((s) => entry(s)));
+    let r;
+    const writes = await countCatalogWrites(async () => { r = await post('/api/forget-stopped', { host: LOCAL }); });
+    assert.equal(r.body.cleared.length, 5);
+    assert.equal(writes, 1);
+    assert.deepEqual(await sessionsLeft(), []);
+  });
+
+  it('writes nothing when nothing is dead', async () => {
+    await saveCatalog([entry('live')]);
+    markAlive('live');
+    let r;
+    const writes = await countCatalogWrites(async () => { r = await post('/api/forget-stopped', { host: LOCAL }); });
+    assert.deepEqual(r.body, { ok: true, cleared: [], skipped: [{ id: `${LOCAL}:live`, reason: 'running' }] });
+    assert.equal(writes, 0);
   });
 });
 
