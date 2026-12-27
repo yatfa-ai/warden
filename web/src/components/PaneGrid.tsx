@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PaneTile } from './PaneTile';
+import { YatfaSessionTile } from './YatfaSessionTile';
 import { FileViewer } from './FileViewer';
 import { WorkspaceSearchDialog } from './WorkspaceSearchDialog';
 import { FileBrowserDialog } from './FileBrowserDialog';
@@ -29,6 +30,8 @@ import {
 import { usePaneGridResize, HANDLE_W_PX, HANDLE_HALF_PX } from '@/lib/usePaneGridResize';
 import { PANE_DRAG_MIME } from '@/lib/dnd';
 import { resolveActingChat } from '@/lib/actingChat';
+import { parseYatfaSessionPaneId, yatfaSessionPaneName } from '@/lib/yatfaSessionPane';
+import { useYatfaAgents } from '@/lib/useYatfaAgents';
 
 export interface OpenTile { id: string }
 
@@ -166,7 +169,20 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
   // not the retired grid toolbar.
   const [browseOpen, setBrowseOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const nameOf = (id: string) => chats.find((c) => (c.key || c.id) === id)?.name || id;
+  // WARDEN-2286: a yatfa Session pane (`yatfa-session:<agent uuid>`) is not a chat.
+  // Its name comes from the agents feed, which is opened only while such a pane is
+  // open (the sidebar owns the always-on one).
+  const hasSessionPane = tiles.some((t) => parseYatfaSessionPaneId(t.id) !== null);
+  const { state: yatfaState } = useYatfaAgents({ active: hasSessionPane });
+  const yatfaAgentName = (agentId: string): string | null => {
+    for (const p of yatfaState.projects) for (const a of p.agents) if (a.id === agentId) return a.name;
+    return null;
+  };
+  const nameOf = (id: string) => {
+    const agentId = parseYatfaSessionPaneId(id);
+    if (agentId !== null) return yatfaSessionPaneName(yatfaAgentName(agentId));
+    return chats.find((c) => (c.key || c.id) === id)?.name || id;
+  };
 
   // --- Drag-to-reorder (WARDEN-909) ------------------------------------------
   //
@@ -424,6 +440,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
               // highlight lands on the same tile the drop will act on even while
               // `visible` is a subset (WARDEN-108).
               const isDropTarget = dropTargetId === t.id && dragPaneId !== t.id;
+              const sessionAgentId = parseYatfaSessionPaneId(t.id);
               return (
                 <div key={t.id} data-pane-id={t.id}
                   data-pane-drop-target={isDropTarget ? 'true' : undefined}
@@ -433,6 +450,11 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
                   onDragLeave={(e) => onTileDragLeave(e, t.id)}
                   onDrop={(e) => onTileDrop(e, t.id)}
                   className={`min-h-0 min-w-0 rounded-lg ${isDropTarget ? 'ring-2 ring-primary ring-offset-2 ring-offset-background' : ''}`}>
+                  {sessionAgentId !== null ? (
+                    <YatfaSessionTile id={t.id} agentId={sessionAgentId} name={yatfaAgentName(sessionAgentId)}
+                      focused={focused === t.id} maximized={effectiveMax === t.id}
+                      onFocus={() => onFocus(t.id)} onClose={() => onClose(t.id)} onToggleMax={() => onToggleMax(t.id)} />
+                  ) : (
                   <PaneTile id={t.id} label={nameOf(t.id)} focused={focused === t.id} maximized={effectiveMax === t.id}
                     hasNew={newActivity.has(t.id)} onClearNew={() => clearPaneActivity(t.id)}
                     onFocus={() => onFocus(t.id)} onClose={() => onClose(t.id)} onToggleMax={() => onToggleMax(t.id)}
@@ -442,6 +464,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
                     reconnectToken={reconnectTokens[t.id]}
                     onPhaseChange={onPanePhaseChange ? (phase) => onPanePhaseChange(t.id, phase) : undefined}
                   />
+                  )}
                 </div>
               );
             })}
