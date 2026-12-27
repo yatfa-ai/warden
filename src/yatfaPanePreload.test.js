@@ -22,17 +22,21 @@ function load() {
   const sentRaw = [];
   const sent = { get length() { return sentRaw.length; }, get all() { return plain(sentRaw); } };
   const listeners = [];
+  const hostHandlers = [];
+  const postedRaw = [];
   const window = {
     location: { origin: ORIGIN },
     addEventListener: (type, fn) => listeners.push({ type, fn }),
   };
+  // Non-enumerable: the exposure spec above lists the window's own keys.
+  Object.defineProperty(window, 'postMessage', { value: (...a) => postedRaw.push(a) });
   const required = [];
   const sandbox = {
     window,
     require: (name) => {
       required.push(name);
       if (name !== 'electron') throw new Error(`unexpected require(${name})`);
-      return { ipcRenderer: { sendToHost: (...a) => sentRaw.push(a) } };
+      return { ipcRenderer: { sendToHost: (...a) => sentRaw.push(a), on: (...a) => hostHandlers.push(a) } };
     },
   };
   vm.runInNewContext(readFileSync(FILE, 'utf8'), sandbox, { filename: 'yatfa-pane-preload.cjs' });
@@ -41,7 +45,9 @@ function load() {
   assert.equal(listeners.length, 1);
   const post = (data, over = {}) => l[0].fn({ source: window, origin: ORIGIN, data, ...over });
   post.raw = (ev) => l[0].fn(ev);
-  return { sent, window, post, required, sandbox };
+  // The host -> page leg (WARDEN-2295): one `yatfa-warden` handler; `fromHost(data)` plays a host message.
+  const fromHost = (data) => hostHandlers[0][1]({}, data);
+  return { sent, window, post, required, sandbox, hostHandlers, fromHost, posted: { get all() { return plain(postedRaw); } } };
 }
 
 const base = { source: 'yatfa-pane', version: 1 };
@@ -199,5 +205,63 @@ describe('stand-in pane page drives the message set', () => {
     const r = run(html);
     r.timers[0].fn();
     assert.equal(r.posted[0].data.reason, '</script><b>x');
+  });
+});
+
+describe('yatfa pane guest preload: Warden -> pane relay (WARDEN-2295)', () => {
+  const W = { source: 'warden', version: 1 };
+
+  test('exactly one host handler, on the yatfa-warden channel, separate from the inbound one', () => {
+    const { hostHandlers } = load();
+    assert.equal(hostHandlers.length, 1);
+    assert.equal(hostHandlers[0][0], 'yatfa-warden');
+    const src = readFileSync(FILE, 'utf8');
+    assert.equal((src.match(/ipcRenderer\.on\(/g) ?? []).length, 1);
+  });
+
+  test('valid font_size, theme and focus yield one postMessage each, to the page origin', () => {
+    const { fromHost, posted } = load();
+    fromHost({ type: 'font_size', size: 14 });
+    fromHost({ type: 'theme', theme: 'dark' });
+    fromHost({ type: 'theme', theme: 'light' });
+    fromHost({ type: 'focus', focused: true });
+    fromHost({ type: 'focus', focused: false });
+    assert.deepEqual(posted.all, [
+      [{ ...W, type: 'font_size', size: 14 }, ORIGIN],
+      [{ ...W, type: 'theme', theme: 'dark' }, ORIGIN],
+      [{ ...W, type: 'theme', theme: 'light' }, ORIGIN],
+      [{ ...W, type: 'focus', focused: true }, ORIGIN],
+      [{ ...W, type: 'focus', focused: false }, ORIGIN],
+    ]);
+  });
+
+  test('malformed host messages never reach the page', () => {
+    const { fromHost, posted } = load();
+    for (const bad of [
+      { type: 'font_size', size: NaN }, { type: 'font_size', size: Infinity }, { type: 'font_size', size: '14' }, { type: 'font_size' },
+      { type: 'theme', theme: 'solarized' }, { type: 'theme', theme: 1 }, { type: 'theme' },
+      { type: 'focus', focused: 'true' }, { type: 'focus', focused: 1 }, { type: 'focus' },
+      { type: 'ready' }, { type: 'eval', code: 'x' }, {}, null, undefined, 'font_size', 7, [],
+    ]) fromHost(bad);
+    assert.deepEqual(posted.all, []);
+  });
+
+  test('extra fields are stripped, and a host-supplied source or version is not trusted', () => {
+    const { fromHost, posted } = load();
+    fromHost({ type: 'font_size', size: 12, extra: 1, source: 'evil', version: 9 });
+    fromHost({ type: 'focus', focused: true, __proto__: { x: 1 }, href: 'javascript:1' });
+    assert.deepEqual(posted.all, [
+      [{ ...W, type: 'font_size', size: 12 }, ORIGIN],
+      [{ ...W, type: 'focus', focused: true }, ORIGIN],
+    ]);
+  });
+
+  test('the relay forwards nothing to the host and exposes nothing to the page', () => {
+    const { fromHost, sent, window, sandbox } = load();
+    fromHost({ type: 'theme', theme: 'dark' });
+    assert.equal(sent.length, 0);
+    assert.deepEqual(Object.keys(window).sort(), ['addEventListener', 'location']);
+    assert.equal('contextBridge' in sandbox, false);
+    assert.doesNotMatch(readFileSync(FILE, 'utf8').replace(/^\s*\/\/.*$/gm, ''), /contextBridge/);
   });
 });

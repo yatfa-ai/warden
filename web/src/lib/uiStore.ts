@@ -1868,6 +1868,14 @@ export function useTerminalFontSize(): number {
 }
 
 /**
+ * The resolved (concrete) app theme id — what "System" resolved to, when it is
+ * on. A yatfa Session pane follows its light/dark mode (WARDEN-2295).
+ */
+export function useResolvedThemeId(): ThemeId {
+  return useUiStore((s) => s.resolvedThemeId);
+}
+
+/**
  * The font-size setter. PaneTile's A−/A+ buttons and context-menu entries are
  * WRITERS of this fact, not just readers — they call the same store action
  * AppearanceSection does. Stable across renders (zustand actions are created
