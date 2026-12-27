@@ -2,7 +2,8 @@
 // The connected person's yatfa agents, grouped by project, live from
 // GET /api/yatfa/agents/stream. A row is INERT unless its agent is also a Docker
 // chat Warden already discovered (matched on container_name, WARDEN-2278): then
-// the SAME row is a button that opens that terminal. Everything here sits behind the
+// the SAME row is a button that opens that terminal; a RUNNING agent with no
+// Docker match is a button that opens its Session pane (WARDEN-2286). Everything here sits behind the
 // `yatfaAgents` Experimental switch (ChatSidebar mounts it only while on).
 //
 // `YatfaAgentsView` is the pure render (state in, markup out); `YatfaAgentsSection`
@@ -19,13 +20,17 @@ import {
   type MatchableChat,
   type YatfaAgentsState,
 } from '@/lib/yatfaAgents';
+import { yatfaSessionPaneId } from '@/lib/yatfaSessionPane';
 
 export interface YatfaAgentsViewProps {
   state: YatfaAgentsState;
   reconnecting?: boolean;
   /** The sidebar's saved chats — a yatfa agent matching one becomes a button. */
   chats?: readonly MatchableChat[];
-  /** Called with the matched chat's `key || id`, exactly as a Docker row's open does. */
+  /**
+   * Called with the matched chat's `key || id`, exactly as a Docker row's open does,
+   * or — for a running agent with no Docker match — with its `yatfa-session:<id>` pane id.
+   */
   onOpenChat?: (id: string) => void;
 }
 
@@ -81,14 +86,29 @@ export function YatfaAgentsView({ state, reconnecting = false, chats = [], onOpe
                   </>
                 );
                 const cls = 'flex min-w-0 items-center gap-[7px] rounded-[7px] px-1.5 py-1 text-[11.5px] text-foreground';
-                return chat && onOpenChat ? (
+                const sessionPaneId = !chat && a.running && onOpenChat ? yatfaSessionPaneId(a.id) : null;
+                if (chat && onOpenChat) {
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      title="Open its terminal"
+                      className={`${cls} w-full cursor-pointer text-left hover:bg-accent`}
+                      data-testid={`yatfa-agent-${a.id}`}
+                      onClick={() => onOpenChat(chat.key || chat.id)}
+                    >
+                      {body}
+                    </button>
+                  );
+                }
+                return sessionPaneId && onOpenChat ? (
                   <button
                     key={a.id}
                     type="button"
-                    title="Open its terminal"
+                    title="Open its session"
                     className={`${cls} w-full cursor-pointer text-left hover:bg-accent`}
                     data-testid={`yatfa-agent-${a.id}`}
-                    onClick={() => onOpenChat(chat.key || chat.id)}
+                    onClick={() => onOpenChat(sessionPaneId)}
                   >
                     {body}
                   </button>

@@ -238,8 +238,36 @@ function createPaneCredentialClient({ send, timeoutMs = 5000 } = {}) {
   return { request, handleMessage };
 }
 
+// The `yatfa-pane:prepare` half that lives outside Electron (WARDEN-2286). The
+// renderer cannot build a pane URL itself (it does not know the yatfa origin), and
+// main's synchronous will-attach-webview vet only knows the origin AFTER a
+// credential reply, so the tile asks main FIRST. `request` is the credential
+// client's request(). Resolves { ok:true, origin, src } (main learns `origin`;
+// the renderer gets only `src`) or { ok:false, reason } with reason one of
+// 'feature_off' | 'not_connected' | 'failed'. The credential reply carries a
+// token; it is read here only to learn the origin and is NEVER copied into the
+// result, a reason, or a log.
+async function preparePane({ request, agentId } = {}) {
+  if (typeof agentId !== 'string' || !UUID_RE.test(agentId) || typeof request !== 'function') {
+    return { ok: false, reason: 'failed' };
+  }
+  let r;
+  try {
+    r = await request();
+  } catch {
+    return { ok: false, reason: 'failed' };
+  }
+  if (r && r.ok === true) {
+    const src = paneUrl(r.origin, agentId);
+    return src ? { ok: true, origin: r.origin, src } : { ok: false, reason: 'failed' };
+  }
+  const reason = r && (r.reason === 'feature_off' || r.reason === 'not_connected') ? r.reason : 'failed';
+  return { ok: false, reason };
+}
+
 module.exports = {
   paneUrl,
+  preparePane,
   installPaneAuth,
   guardPane,
   vetPaneAttach,

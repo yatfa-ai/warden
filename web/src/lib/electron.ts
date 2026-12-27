@@ -40,6 +40,9 @@ interface WardenWindowBridge {
   // older preload lacks it and the helper below degrades to a no-op
   // unsubscribe.
   onSelectAll?: (cb: () => void) => () => void;
+  // WARDEN-2286 — ask main for a yatfa Session pane's URL before rendering its
+  // webview. Optional: an older preload lacks it.
+  prepareYatfaPane?: (agentId: string) => Promise<unknown>;
 }
 
 interface WindowWithWarden extends Window {
@@ -639,5 +642,37 @@ export function onUpdateState(cb: (s: UpdateState) => void): () => void {
   } catch (e) {
     console.warn('[warden:electron] onUpdateState failed', e);
     return () => {};
+  }
+}
+
+// WARDEN-2286 — the result of asking Electron main to prepare a yatfa Session
+// pane. `src` is the exact URL for the webview, used verbatim; it never carries
+// a token. `no_desktop` is the web layer's own reason (no bridge: browser / dev /
+// smoke); the rest mirror the credential handoff in electron/yatfa-pane.cjs.
+export type PrepareYatfaPaneFailure = 'no_desktop' | 'feature_off' | 'not_connected' | 'failed';
+export type PrepareYatfaPaneResult =
+  | { ok: true; src: string }
+  | { ok: false; reason: PrepareYatfaPaneFailure };
+
+const PREPARE_FAILURES: readonly string[] = ['feature_off', 'not_connected', 'failed'];
+
+// Feature-detected like openExternalUrl: no bridge (or an older preload without
+// the method) resolves { ok:false, reason:'no_desktop' }. Never rejects; any
+// answer that is not a well-formed { ok:true, src:<string> } is 'failed'.
+export async function prepareYatfaPane(agentId: string): Promise<PrepareYatfaPaneResult> {
+  const b = bridge();
+  if (!b || typeof b.prepareYatfaPane !== 'function') return { ok: false, reason: 'no_desktop' };
+  try {
+    const r = await b.prepareYatfaPane(agentId);
+    if (r && typeof r === 'object') {
+      const o = r as { ok?: unknown; src?: unknown; reason?: unknown };
+      if (o.ok === true && typeof o.src === 'string' && o.src !== '') return { ok: true, src: o.src };
+      if (o.ok === false && typeof o.reason === 'string' && PREPARE_FAILURES.includes(o.reason)) {
+        return { ok: false, reason: o.reason as PrepareYatfaPaneFailure };
+      }
+    }
+    return { ok: false, reason: 'failed' };
+  } catch {
+    return { ok: false, reason: 'failed' };
   }
 }

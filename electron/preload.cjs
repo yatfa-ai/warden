@@ -67,6 +67,9 @@ contextBridge.exposeInMainWorld('wardenWindow', {
     ipcRenderer.on('menu:select-all', listener);
     return () => ipcRenderer.removeListener('menu:select-all', listener);
   },
+  // WARDEN-2286 — ask main for a yatfa Session pane's URL before rendering its
+  // <webview>. Resolves { ok:true, src } | { ok:false, reason }; never a token.
+  prepareYatfaPane: (agentId) => ipcRenderer.invoke('yatfa-pane:prepare', agentId),
 });
 
 // Telemetry runtime-status bridge (WARDEN-631). The drift flag lives in MAIN (the

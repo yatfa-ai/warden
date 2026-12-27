@@ -33,8 +33,14 @@ export interface YatfaAgentsFeed {
   readonly reconnecting: boolean;
 }
 
-export function useYatfaAgents(): YatfaAgentsFeed {
-  const enabled = useFeature('yatfaAgents');
+/**
+ * `active: false` keeps the feed closed even with the switch on, so a caller that
+ * only sometimes needs the list (PaneGrid, for a session pane's agent name) opens
+ * no second stream while it has no use for one. Defaults to true.
+ */
+export function useYatfaAgents({ active = true }: { active?: boolean } = {}): YatfaAgentsFeed {
+  const featureOn = useFeature('yatfaAgents');
+  const enabled = featureOn && active;
   const [state, dispatch] = useReducer(reduce, INITIAL_YATFA_AGENTS);
   const [reconnecting, setReconnecting] = useState(false);
 

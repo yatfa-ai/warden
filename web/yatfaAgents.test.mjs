@@ -22,6 +22,7 @@ after(() => rmSync(tmpDir, { recursive: true, force: true }));
 
 const SPECS = {
   '@/lib/yatfaAgents': './yatfaAgents.mjs',
+  '@/lib/yatfaSessionPane': './yatfaSessionPane.mjs',
   '@/lib/useYatfaAgents': './useYatfaAgents.mjs',
   '@/components/StatusDot': './statusDot.mjs',
 };
@@ -36,6 +37,7 @@ async function load(srcRel, name) {
   writeFileSync(join(tmpDir, name), rewrite(code));
 }
 await load('src/lib/yatfaAgents.ts', 'yatfaAgents.mjs');
+await load('src/lib/yatfaSessionPane.ts', 'yatfaSessionPane.mjs');
 writeFileSync(join(tmpDir, 'useYatfaAgents.mjs'), 'export function useYatfaAgents() { throw new Error("hook not under test"); }\n');
 writeFileSync(join(tmpDir, 'statusDot.mjs'), `import { createElement as h } from 'react';
 export function StatusDot(p) { return h('i', { 'data-dot': '1', 'data-tone': p.tone, 'data-label': p.label }); }\n`);

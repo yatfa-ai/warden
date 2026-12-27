@@ -1252,6 +1252,10 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       preload: path.join(__dirname, 'preload.cjs'),
+      // WARDEN-2286: a yatfa Session pane is a <webview>. Safe to enable because
+      // EVERY attach goes through will-attach-webview -> vetPaneAttach (exact
+      // pane URL on the connected yatfa origin, preload/nodeintegration stripped).
+      webviewTag: true,
     },
   };
   if (init.x != null && init.y != null) {
@@ -1633,9 +1637,8 @@ ipcMain.on('telemetry:renderer-usage', (_event, snapshot) => {
 });
 
 // WARDEN-2282 — host a yatfa Session pane safely (contract WARDEN-2237 7.2/7.4).
-// A pane is a <webview> on the yatfa origin. `webviewTag` is NOT enabled for the
-// main window in this slice, so nothing attaches yet; this hook is what a later
-// slice's attach goes through. Every attach is vetted synchronously against the
+// A pane is a <webview> on the yatfa origin (`webviewTag` is enabled on the main
+// window, WARDEN-2286); this hook is what every attach goes through. Every attach is vetted synchronously against the
 // connected yatfa origin (refused when it is unknown), the pane is pinned to its
 // one URL, and the bearer is attached by the pane partition's header hook — to
 // that origin only, fetched from the server child per request.
@@ -1643,6 +1646,20 @@ async function refreshYatfaPaneOrigin() {
   const r = await yatfaPaneCredentials.request();
   yatfaPaneOrigin = r.ok ? r.origin : null;
 }
+
+// WARDEN-2286 — the renderer asks for a pane's URL BEFORE it renders the
+// <webview>, because the attach vet below is synchronous and only knows the yatfa
+// origin once a credential reply has been seen. Returns { ok:true, src } or
+// { ok:false, reason }; never a token (preparePane keeps it out of the result).
+ipcMain.handle('yatfa-pane:prepare', async (_event, agentId) => {
+  const r = await yatfaPane.preparePane({ request: () => yatfaPaneCredentials.request(), agentId });
+  if (r.ok) {
+    yatfaPaneOrigin = r.origin;
+    return { ok: true, src: r.src };
+  }
+  yatfaPaneOrigin = null;
+  return { ok: false, reason: r.reason };
+});
 
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', (event, webPreferences, params) => {
