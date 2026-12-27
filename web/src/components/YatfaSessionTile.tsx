@@ -15,10 +15,23 @@
 // folded by reducePane into the header (name, state dot, "waiting for you"). When
 // access ends the web view is unmounted and Warden shows its own notice instead
 // of a blank or sign-in page.
+//
+// And Warden talks to the pane (WARDEN-2295, contract section 8.2): once the pane
+// has sent `ready` the tile sends it `font_size`, `theme` and `focus` through the
+// web view (`send`), then only what changed. Nothing is sent before `ready` or
+// after access ended. The send is NOT gated on the capabilities list the pane
+// reports in `ready`: the pane ignores messages it does not know, so sending all
+// three is always safe and a pane that omits a capability costs nothing.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { StatusDot, type StatusTone, type StatusVariant } from '@/components/StatusDot';
 import { prepareYatfaPane } from '@/lib/electron';
+import { getThemeById } from '@/lib/themes';
+import { useResolvedThemeId, useTerminalFontSize } from '@/lib/uiStore';
+import {
+  YATFA_WARDEN_CHANNEL, diffOutbound, fullOutbound,
+  type OutboundMessage, type OutboundState,
+} from '@/lib/yatfaPaneOutbound';
 import { PANE_DRAG_MIME } from '@/lib/dnd';
 import {
   initialPaneView, paneMessageFromIpc, reducePane,
@@ -39,6 +52,14 @@ const PANE_DOT: Record<PaneAgentState, { tone: StatusTone; variant: StatusVarian
   ended: { tone: 'gray', variant: 'square', label: 'Agent ended' },
 };
 
+// `send` on the web view throws before its page is loaded or once it is gone; the
+// pane just misses that update.
+function sendToPane(el: HTMLElement, msgs: OutboundMessage[]) {
+  for (const m of msgs) {
+    try { (el as unknown as { send: (channel: string, msg: unknown) => void }).send(YATFA_WARDEN_CHANNEL, m); } catch { /* not attached */ }
+  }
+}
+
 interface Props {
   /** The pane id (`yatfa-session:<uuid>`) — the drag payload. */
   id: string;
@@ -58,6 +79,13 @@ export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocu
   const [attempt, setAttempt] = useState(0);
   const [pane, setPane] = useState<PaneView>(initialPaneView);
   const webviewRef = useRef<HTMLElement | null>(null);
+  const fontSize = useTerminalFontSize();
+  const mode = getThemeById(useResolvedThemeId())?.mode ?? 'dark';
+  // What the pane should follow right now, and what it was last told (null until
+  // its `ready`, and again once access ended).
+  const currentRef = useRef<OutboundState>({ fontSize, mode, focused });
+  currentRef.current = { fontSize, mode, focused };
+  const sentRef = useRef<OutboundState | null>(null);
   const src = state.kind === 'ready' ? state.src : null;
   const accessEnded = pane.accessEnded !== null;
 
@@ -65,6 +93,7 @@ export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocu
     let cancelled = false;
     setState({ kind: 'preparing' });
     setPane(initialPaneView());
+    sentRef.current = null;
     void prepareYatfaPane(agentId).then((r) => {
       if (cancelled) return;
       setState(r.ok ? { kind: 'ready', src: r.src } : { kind: 'unavailable', reason: r.reason });
@@ -80,10 +109,26 @@ export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocu
     const onIpc = (e: Event) => {
       const msg = paneMessageFromIpc(e as unknown as PaneIpcEvent);
       if (msg) setPane((v) => reducePane(v, msg));
+      // Every `ready` (a reload of the page sends a new one) gets the full set.
+      if (msg?.type === 'ready') {
+        sentRef.current = currentRef.current;
+        sendToPane(el, fullOutbound(currentRef.current));
+      }
     };
     el.addEventListener('ipc-message', onIpc);
     return () => el.removeEventListener('ipc-message', onIpc);
   }, [src, accessEnded, attempt]);
+
+  // After `ready`, only what changed (text size, theme, tile focus).
+  useEffect(() => {
+    if (accessEnded) { sentRef.current = null; return; }
+    const prev = sentRef.current;
+    const el = webviewRef.current;
+    if (prev === null || !el) return;
+    const next = { fontSize, mode, focused };
+    sentRef.current = next;
+    sendToPane(el, diffOutbound(prev, next));
+  }, [fontSize, mode, focused, accessEnded]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   const label = pane.name ?? yatfaSessionPaneName(name);
