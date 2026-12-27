@@ -6,6 +6,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 
 import { startYatfaStandIn, STAND_IN_TOKEN } from './yatfaStandIn.js';
 import {
@@ -271,13 +273,51 @@ describe('vetPaneAttach', () => {
     for (const k of ['preload', 'nodeintegration', 'nodeintegrationinsubframes', 'disablewebsecurity', 'allowpopups']) {
       assert.equal(k in params, false, k);
     }
-    assert.equal('preload' in prefs, false);
+    // The renderer's preload is replaced by Warden's own fixed one (WARDEN-2290).
+    assert.equal(prefs.preload, pane.PANE_GUEST_PRELOAD);
+    assert.notEqual(prefs.preload, '/p.js');
     assert.equal('preloadURL' in prefs, false);
+    assert.equal(prefs.sandbox, true);
     assert.equal(prefs.nodeIntegration, false);
     assert.equal(prefs.nodeIntegrationInSubFrames, false);
     assert.equal(prefs.contextIsolation, true);
     assert.equal(prefs.webSecurity, true);
     assert.equal(prefs.allowRunningInsecureContent, false);
+  });
+});
+
+describe('guest preload path (WARDEN-2290)', () => {
+  const URL_ = `${ORIGIN}/warden/agents/${AGENT}/session`;
+
+  test('webPreferences.preload is the fixed Warden preload: absolute, existing, inside electron/', () => {
+    const prefs = {};
+    const r = pane.vetPaneAttach({ src: URL_, preload: 'file:///evil.js' }, { expectedPaneUrl: URL_, webPreferences: prefs });
+    assert.equal(r.ok, true);
+    assert.equal(prefs.preload, pane.PANE_GUEST_PRELOAD);
+    assert.ok(path.isAbsolute(prefs.preload));
+    assert.ok(existsSync(prefs.preload));
+    assert.equal(path.dirname(prefs.preload), path.resolve(import.meta.dirname, '../electron'));
+    assert.equal(path.basename(prefs.preload), 'yatfa-pane-preload.cjs');
+  });
+
+  test('a renderer-supplied preload (params and webPreferences) never survives, and the hardening flags hold', () => {
+    for (const evil of ['/tmp/evil.js', 'file:///evil.js', '../preload.cjs', '']) {
+      const params = { src: URL_, preload: evil };
+      const prefs = { preload: evil, preloadURL: evil, sandbox: false, contextIsolation: false, nodeIntegration: true };
+      assert.equal(pane.vetPaneAttach(params, { expectedPaneUrl: URL_, webPreferences: prefs }).ok, true);
+      assert.equal('preload' in params, false, evil);
+      assert.equal(prefs.preload, pane.PANE_GUEST_PRELOAD, evil);
+      assert.equal('preloadURL' in prefs, false);
+      assert.equal(prefs.sandbox, true);
+      assert.equal(prefs.contextIsolation, true);
+      assert.equal(prefs.nodeIntegration, false);
+    }
+  });
+
+  test('a refused attach edits no webPreferences', () => {
+    const prefs = { preload: '/p.js' };
+    assert.equal(pane.vetPaneAttach({ src: 'https://evil.example.com/' }, { expectedPaneUrl: URL_, webPreferences: prefs }).ok, false);
+    assert.deepEqual(prefs, { preload: '/p.js' });
   });
 });
 

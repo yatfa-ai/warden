@@ -21,8 +21,10 @@
 //   * guardPane          the pane can never be navigated away from its URL; any
 //                        other http(s) target opens in the system browser.
 //   * vetPaneAttach      a <webview> attach is allowed only for that exact URL,
-//                        with preload/nodeintegration stripped, context
-//                        isolation on and a non-persistent per-pane partition.
+//                        with any renderer-supplied preload/nodeintegration
+//                        stripped, Warden's own guest preload (yatfa-pane-preload.cjs)
+//                        the only preload, sandbox and context isolation on and a
+//                        non-persistent per-pane partition.
 //   * createPaneCredentialClient   main's side of the credential handoff.
 //
 // CREDENTIAL HANDOFF (fork IPC, same channel as the cipher):
@@ -35,9 +37,14 @@
 // NEVER-LEAK RULES: nothing here logs, and no error message or reason ever
 // carries a token. The token lives in memory only for the request that needs it.
 
+const path = require('node:path');
 const { classifyNavigation } = require('./external-nav.cjs');
 const { PANE_REQUEST_TYPE, PANE_REPLY_TYPE } = require('./yatfa-cipher.cjs');
 
+
+// The ONE preload a pane's web view may run (WARDEN-2290): Warden's own guest
+// script, at a fixed absolute path. A renderer-supplied preload is never honored.
+const PANE_GUEST_PRELOAD = path.join(__dirname, 'yatfa-pane-preload.cjs');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PANE_PATH_RE = /^\/warden\/agents\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/session$/i;
@@ -179,8 +186,12 @@ function vetPaneAttach(params, { expectedPaneUrl, webPreferences } = {}) {
   delete params.allowpopups;
   params.partition = partition;
   if (webPreferences && typeof webPreferences === 'object') {
-    delete webPreferences.preload;
     delete webPreferences.preloadURL;
+    // The renderer's preload is gone; the one Warden-owned guest preload (it
+    // forwards the pane's messages to the host, section 8.1) takes its place, and
+    // it only works sandboxed.
+    webPreferences.preload = PANE_GUEST_PRELOAD;
+    webPreferences.sandbox = true;
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
@@ -272,6 +283,7 @@ module.exports = {
   guardPane,
   vetPaneAttach,
   createPaneCredentialClient,
+  PANE_GUEST_PRELOAD,
   PANE_REQUEST_TYPE,
   PANE_REPLY_TYPE,
 };
