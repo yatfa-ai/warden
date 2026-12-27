@@ -38,3 +38,22 @@ export function buildRestorePromptArgv(restoreCmd, cwd) {
   if (typeof cwd === 'string' && cwd) argv.push(cwd);
   return argv;
 }
+
+// WARDEN-2293: the notice-only sibling of the prompt above, for a plain-shell
+// chat (cmd '') that has a recorded folder but NO restoreCmd. Same hazard
+// (WARDEN-2276): `tmux new-session -c <missing dir>` exits 0 and the shell lands
+// in the home directory, so the user would believe it was restored in place.
+// The folder travels as positional $1, never script text. No prompt and no
+// stdin read: it prints the notice only when $1 is not a directory, then ends
+// in an ordinary shell, exactly as the prompt script does.
+export const FOLDER_NOTICE_SCRIPT = [
+  'if [ ! -d "$1" ]; then printf \'Its folder is gone:\\n  %s\\nThis shell started in:\\n  %s\\n\' "$1" "$(pwd)"; fi',
+  'exec "${SHELL:-sh}"',
+].join('\n');
+
+// Pure: argv[4] is the recorded folder, verbatim. null when there is no folder
+// to check (empty or non-string cwd) — the caller then boots the default shell.
+export function buildFolderNoticeArgv(cwd) {
+  if (typeof cwd !== 'string' || !cwd) return null;
+  return ['sh', '-c', FOLDER_NOTICE_SCRIPT, 'warden-restore', cwd];
+}

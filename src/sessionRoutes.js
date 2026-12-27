@@ -4,7 +4,7 @@ import { hasSession, spawn as spawnTmux, kill as killTmux, probeSession } from '
 import { classifyProbe } from './sessionRecovery.js';
 import { splitCmd, detectClaude, validateHost } from './ssh.js';
 import { isNativeLocal } from './winsession.js';
-import { buildRestorePromptArgv } from './restorePrompt.js';
+import { buildRestorePromptArgv, buildFolderNoticeArgv } from './restorePrompt.js';
 import { appendEvent } from './activity.js';
 import { uninstallCompanion, recordCompanionUninstall } from './companion.js';
 
@@ -316,11 +316,18 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
     const spawnChat = { host: chat.host, session: chat.session, cwd: chat.cwd || '', cmd: resolved.cmd };
     // WARDEN-2242: a plain-shell chat (cmd '') that carries a restoreCmd boots
     // into a "Run <restoreCmd>? [y/N]" prompt — restore asks, never silently
-    // runs. Every other chat (a cmd, no restoreCmd) and the native Windows local
-    // path (winsession.js has no `sh`) respawn exactly as before.
-    const restoreCmd = chat.cmd === '' && !(chat.host === LOCAL && isNativeLocal())
-      ? normalizeRestoreCmd(chat.restoreCmd) : null;
+    // runs. A chat with its own cmd and the native Windows local path
+    // (winsession.js has no `sh`) respawn exactly as before.
+    // WARDEN-2293: a plain-shell chat with a recorded folder but no restoreCmd
+    // boots a notice-only wrapper, so a vanished folder is said out loud instead
+    // of silently landing in the home directory.
+    const plainShell = chat.cmd === '' && !(chat.host === LOCAL && isNativeLocal());
+    const restoreCmd = plainShell ? normalizeRestoreCmd(chat.restoreCmd) : null;
     if (restoreCmd) spawnChat.argv = buildRestorePromptArgv(restoreCmd, chat.cwd);
+    else if (plainShell) {
+      const notice = buildFolderNoticeArgv(chat.cwd);
+      if (notice) spawnChat.argv = notice;
+    }
     try { await spawnTmux(spawnChat); }
     catch (e) { return { status: 500, error: e.message }; }
     // `new-session -d` returns ok even when the inner command fails to start, so

@@ -2,7 +2,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { buildRestorePromptArgv, RESTORE_PROMPT_SCRIPT } from './restorePrompt.js';
+import { buildRestorePromptArgv, RESTORE_PROMPT_SCRIPT, buildFolderNoticeArgv, FOLDER_NOTICE_SCRIPT } from './restorePrompt.js';
 import { spawn } from './tmux.js';
 import { runLocalTmux } from './ssh.js';
 import { pollUntil } from './testWait.js';
@@ -37,6 +37,49 @@ describe('buildRestorePromptArgv', () => {
 
   it('the script always ends in exec of the user shell', () => {
     assert.match(RESTORE_PROMPT_SCRIPT, /\nexec "\$\{SHELL:-sh\}"$/);
+  });
+});
+
+describe('buildFolderNoticeArgv (WARDEN-2293)', () => {
+  it('is null for an empty or non-string cwd', () => {
+    for (const bad of ['', undefined, null, 42, {}]) assert.equal(buildFolderNoticeArgv(bad), null, String(bad));
+  });
+
+  it('a hostile path stays ONE argv element and never enters the script text', () => {
+    const argv = buildFolderNoticeArgv(NASTY_CWD);
+    assert.equal(argv.length, 5);
+    assert.deepEqual(argv.slice(0, 2), ['sh', '-c']);
+    assert.equal(argv[2], FOLDER_NOTICE_SCRIPT);
+    assert.equal(argv[3], 'warden-restore');
+    assert.equal(argv[4], NASTY_CWD);
+    assert.ok(!argv[2].includes('pwn2'));
+  });
+
+  it('the script ends in exec of the user shell and never reads stdin', () => {
+    assert.match(FOLDER_NOTICE_SCRIPT, /\nexec "\$\{SHELL:-sh\}"$/);
+    assert.ok(!/\bread\b/.test(FOLDER_NOTICE_SCRIPT));
+  });
+
+  // The script run at sh level: SHELL=true makes the final exec return at once.
+  const runScript = (cwd) => execFileSync('sh', buildFolderNoticeArgv(cwd).slice(1), {
+    encoding: 'utf8', cwd: '/', env: { ...process.env, SHELL: 'true' },
+  });
+
+  it('a missing folder prints the notice naming it and where the shell started', () => {
+    const gone = `/nonexistent/warden-2293-${process.pid}`;
+    const out = runScript(gone);
+    assert.equal(out, `Its folder is gone:\n  ${gone}\nThis shell started in:\n  /\n`);
+  });
+
+  it('an existing folder prints nothing', () => {
+    assert.equal(runScript('/tmp'), '');
+  });
+
+  it('a hostile path executes nothing', () => {
+    const marker = `/tmp/pwn3-${process.pid}`;
+    const out = runScript(`/nonexistent/$(touch ${marker}) ; touch ${marker}`);
+    assert.ok(out.includes('Its folder is gone'));
+    assert.ok(!fs.existsSync(marker));
   });
 });
 
@@ -134,5 +177,47 @@ describe('restore prompt (real local tmux)', { skip: !tmuxPresent && 'tmux not i
     await pollUntil(async () => /Run it\? \[y\/N\]/.test(await pane(s)), { what: 'the prompt', timeout: 8000 });
     assert.ok((await pane(s)).includes('Its folder is gone'));
     assert.ok(!fs.existsSync(marker), 'hostile cwd stayed inert');
+  });
+});
+
+describe('folder notice (real local tmux, WARDEN-2293)', { skip: !tmuxPresent && 'tmux not installed' }, () => {
+  const tag = `${process.pid}-${Math.random().toString(36).slice(2, 6)}`;
+  const sessions = [];
+  after(async () => { for (const s of sessions) { try { await runLocalTmux(['kill-session', '-t', s]); } catch { /* best effort */ } } });
+
+  async function start(name, cwd) {
+    const session = `warden-test-notice-${name}-${tag}`;
+    sessions.push(session);
+    const chat = { host: '(local)', session, cwd, cmd: '', argv: buildFolderNoticeArgv(cwd) };
+    for (let i = 0; i < 10; i++) {
+      try { await spawn(chat, {}); } catch { /* retry */ }
+      if ((await runLocalTmux(['has-session', '-t', session])).ok) return session;
+      await new Promise((r) => setTimeout(r, 100 * (i + 1)));
+    }
+    throw new Error(`could not start ${session}`);
+  }
+  const pane = async (s) => (await runLocalTmux(['capture-pane', '-p', '-t', s])).stdout;
+
+  it('a deleted folder: the pane names it and where the shell started, then an ordinary shell works', async () => {
+    const dir = fs.mkdtempSync('/tmp/warden-2293-');
+    fs.rmdirSync(dir);
+    const s = await start('gone', dir);
+    await pollUntil(async () => /This shell started in:\n\s+\//.test(await pane(s)), { what: 'the notice', timeout: 8000 });
+    const out = await pane(s);
+    assert.match(out, /^Its folder is gone:$/m);
+    assert.ok(out.includes(dir), 'names the missing path');
+    await runLocalTmux(['send-keys', '-t', s, 'echo live$((1+1))', 'Enter']);
+    await pollUntil(async () => /^live2$/m.test(await pane(s)), { what: 'a live shell', timeout: 8000 });
+  });
+
+  it('an existing folder shows no notice and the shell starts there', async () => {
+    const dir = fs.mkdtempSync('/tmp/warden-2293-');
+    after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const s = await start('there', dir);
+    await runLocalTmux(['send-keys', '-t', s, 'echo here=$(pwd -P)', 'Enter']);
+    await pollUntil(async () => /^here=\//m.test(await pane(s)), { what: 'a live shell', timeout: 8000 });
+    const out = await pane(s);
+    assert.ok(!/Its folder is gone|This shell started in/.test(out));
+    assert.ok(out.includes(`here=${fs.realpathSync(dir)}`));
   });
 });

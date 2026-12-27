@@ -85,7 +85,7 @@ process.env.CLAUDE_CODE_EXECPATH = claudeStub;
 const { createSessionRouter } = await import('./sessionRoutes.js');
 const { loadCatalog, saveCatalog, stampCatalogCwd } = await import('./config.js');
 const { readEvents } = await import('./activity.js');
-const { buildRestorePromptArgv } = await import('./restorePrompt.js');
+const { buildRestorePromptArgv, buildFolderNoticeArgv } = await import('./restorePrompt.js');
 
 const LOCAL = '(local)';
 const REMOTE = 'user@other.example';
@@ -423,14 +423,30 @@ describe('POST /api/respawn', () => {
     assert.deepEqual(preflightCalls, []);
   });
 
-  it('an EMPTY stored cmd is a valid respawn (the login shell): kill-session then new-session with no command args', async () => {
-    chatsById.sh = tmuxChat('sh', { cmd: '', cwd: '/tmp' });
+  it('an EMPTY stored cmd with NO cwd is a valid respawn (the login shell): kill-session then new-session with no command args', async () => {
+    chatsById.sh = tmuxChat('sh', { cmd: '', cwd: '' });
     markAlive('sh');
     const r = await post('/api/respawn', { id: 'sh' });
     assert.deepEqual(r, { status: 200, body: { ok: true } });
     assert.deepEqual(subcommands().filter((s) => s !== 'has-session'), ['kill-session', 'new-session']);
-    assert.deepEqual(tmuxArgs('new-session'), ['new-session', '-d', '-s', 'sh', '-x', '120', '-y', '32', '-c', '/tmp']);
+    assert.deepEqual(tmuxArgs('new-session'), ['new-session', '-d', '-s', 'sh', '-x', '120', '-y', '32']);
     assert.equal(isAlive('sh'), true);
+  });
+
+  it('WARDEN-2293: a cmd-less chat with a cwd and NO restoreCmd respawns into the folder-notice argv (cwd kept); a restoreCmd chat keeps the prompt argv', async () => {
+    chatsById.fn = tmuxChat('fn', { cmd: '', cwd: '/tmp' });
+    chatsById.rp2 = tmuxChat('rp2', { cmd: '', cwd: '/tmp', restoreCmd: 'claude --resume X' });
+    chatsById.blank = tmuxChat('blank', { cmd: '', cwd: '/tmp', restoreCmd: '   ' });
+    for (const id of ['fn', 'rp2', 'blank']) assert.equal((await post('/api/respawn', { id })).status, 200, id);
+    const log = fs.readFileSync(logFile, 'utf8');
+    const line = (session, argv) => ['new-session', '-d', '-s', session, '-x', '120', '-y', '32', '-c', '/tmp', ...argv]
+      .map((a) => `${a}\x1f`).join('');
+    const notice = buildFolderNoticeArgv('/tmp');
+    assert.equal(notice[4], '/tmp', 'the recorded folder rides as $1');
+    assert.ok(log.includes(line('fn', notice)), 'cmd-less chat with a cwd got the notice argv');
+    assert.ok(log.includes(line('blank', notice)), 'an unusable restoreCmd falls back to the notice argv');
+    assert.ok(log.includes(line('rp2', buildRestorePromptArgv('claude --resume X', '/tmp'))), 'restoreCmd chat keeps the prompt argv');
+    assert.ok(!log.includes(line('rp2', notice)));
   });
 
   it('WARDEN-2242: a plain-shell chat WITH a restoreCmd respawns into the restore prompt argv (cwd kept)', async () => {
@@ -448,23 +464,26 @@ describe('POST /api/respawn', () => {
     assert.equal(argv[5], '/tmp', 'the recorded folder rides as $2');
   });
 
-  it('WARDEN-2242: no restoreCmd, an unusable one, or a non-empty cmd respawn exactly as before', async () => {
-    chatsById.a = tmuxChat('a', { cmd: '', cwd: '/tmp' });
-    chatsById.b = tmuxChat('b', { cmd: '', cwd: '/tmp', restoreCmd: '   ' });
+  it('WARDEN-2242: no cwd, or a non-empty cmd, respawn exactly as before (no wrapper argv)', async () => {
+    chatsById.a = tmuxChat('a', { cmd: '', cwd: '' });
+    chatsById.b = tmuxChat('b', { cmd: '', cwd: '', restoreCmd: '   ' });
     chatsById.c = tmuxChat('c', { cmd: 'bash', cwd: '/tmp', restoreCmd: 'claude --resume' });
     for (const id of ['a', 'b', 'c']) assert.equal((await post('/api/respawn', { id })).status, 200, id);
     const ns = callsOf('new-session');
-    assert.deepEqual(ns[0], ['new-session', '-d', '-s', 'a', '-x', '120', '-y', '32', '-c', '/tmp']);
-    assert.deepEqual(ns[1], ['new-session', '-d', '-s', 'b', '-x', '120', '-y', '32', '-c', '/tmp']);
+    assert.deepEqual(ns[0], ['new-session', '-d', '-s', 'a', '-x', '120', '-y', '32']);
+    assert.deepEqual(ns[1], ['new-session', '-d', '-s', 'b', '-x', '120', '-y', '32']);
     assert.deepEqual(ns[2], ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/tmp', 'bash']);
   });
 
-  it('WARDEN-2264: a chat whose restoreCmd was cleared respawns with no prompt argv', async () => {
+  it('WARDEN-2264: a chat whose restoreCmd was cleared respawns with no prompt argv (the folder notice, WARDEN-2293)', async () => {
     const withCmd = tmuxChat('c1', { cmd: '', cwd: '/tmp', restoreCmd: 'claude --resume X' });
     const { restoreCmd: _dropped, ...cleared } = withCmd;
     chatsById.c1 = cleared;
     assert.equal((await post('/api/respawn', { id: 'c1' })).status, 200);
-    assert.deepEqual(callsOf('new-session')[0], ['new-session', '-d', '-s', 'c1', '-x', '120', '-y', '32', '-c', '/tmp']);
+    const log = fs.readFileSync(logFile, 'utf8');
+    const line = (argv) => ['new-session', '-d', '-s', 'c1', '-x', '120', '-y', '32', '-c', '/tmp', ...argv].map((a) => `${a}\x1f`).join('');
+    assert.ok(log.includes(line(buildFolderNoticeArgv('/tmp'))));
+    assert.ok(!log.includes(line(buildRestorePromptArgv('claude --resume X', '/tmp'))));
   });
 
   it('400s with the preflight error before touching tmux', async () => {
@@ -553,9 +572,11 @@ describe('POST /api/respawn-stopped (WARDEN-2246)', () => {
     // respawnChat, so a batch that skipped the probe would hit it).
     assert.equal(isAlive('live'), true);
     assert.ok(!callsOf('kill-session').some((a) => a.includes('live')));
-    // cwd rides new-session; the restoreCmd chat boots into the prompt argv.
-    const ns = callsOf('new-session');
-    assert.deepEqual(ns[0], ['new-session', '-d', '-s', 'dead-cwd', '-x', '120', '-y', '32', '-c', '/tmp']);
+    // cwd rides new-session; the restoreCmd chat boots into the prompt argv, the
+    // restoreCmd-less shell into the folder notice (WARDEN-2293).
+    const notice = buildFolderNoticeArgv('/tmp');
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes(
+      ['new-session', '-d', '-s', 'dead-cwd', '-x', '120', '-y', '32', '-c', '/tmp', ...notice].map((a) => `${a}\x1f`).join('')));
     const argv = buildRestorePromptArgv('echo hi', '/tmp');
     assert.ok(fs.readFileSync(logFile, 'utf8').includes(
       ['new-session', '-d', '-s', 'dead-restore', '-x', '120', '-y', '32', '-c', '/tmp', ...argv].map((a) => `${a}\x1f`).join('')));
