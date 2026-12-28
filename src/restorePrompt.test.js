@@ -30,6 +30,8 @@ describe('buildRestorePromptArgv', () => {
     assert.equal(argv[4], NASTY);
     assert.equal(argv[5], NASTY_CWD);
     assert.ok(!argv[2].includes('pwn2'), 'script text is fixed');
+    // No recorded folder: still the five-element argv — $2 stays absent and the
+    // script itself says so (WARDEN-2315), nothing is interpolated.
     assert.equal(buildRestorePromptArgv(NASTY).length, 5);
     assert.equal(buildRestorePromptArgv(NASTY, '').length, 5);
     assert.equal(buildRestorePromptArgv(NASTY, undefined).length, 5);
@@ -41,8 +43,9 @@ describe('buildRestorePromptArgv', () => {
 });
 
 describe('buildFolderNoticeArgv (WARDEN-2293)', () => {
-  it('is null for an empty or non-string cwd', () => {
-    for (const bad of ['', undefined, null, 42, {}]) assert.equal(buildFolderNoticeArgv(bad), null, String(bad));
+  it('is null only for a non-string cwd; an empty cwd (never recorded) still gets the wrapper with $1 empty', () => {
+    for (const bad of [undefined, null, 42, {}]) assert.equal(buildFolderNoticeArgv(bad), null, String(bad));
+    assert.deepEqual(buildFolderNoticeArgv(''), ['sh', '-c', FOLDER_NOTICE_SCRIPT, 'warden-restore', '']);
   });
 
   it('a hostile path stays ONE argv element and never enters the script text', () => {
@@ -75,11 +78,61 @@ describe('buildFolderNoticeArgv (WARDEN-2293)', () => {
     assert.equal(runScript('/tmp'), '');
   });
 
+  it('WARDEN-2315: an unrecorded folder says so and names where the shell started, never "gone"', () => {
+    assert.equal(runScript(''), 'No folder was recorded for this chat.\nThis shell started in:\n  /\n');
+  });
+
+  it('WARDEN-2315: an unrecorded folder ends in an ordinary shell (the exec runs)', () => {
+    const marker = `/tmp/warden-2315-shell-${process.pid}`;
+    const sh = `/tmp/warden-2315-sh-${process.pid}`;
+    fs.writeFileSync(sh, `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+    try {
+      execFileSync('sh', buildFolderNoticeArgv('').slice(1), { encoding: 'utf8', cwd: '/', env: { ...process.env, SHELL: sh } });
+      assert.ok(fs.existsSync(marker));
+    } finally { fs.rmSync(marker, { force: true }); fs.rmSync(sh, { force: true }); }
+  });
+
   it('a hostile path executes nothing', () => {
     const marker = `/tmp/pwn3-${process.pid}`;
     const out = runScript(`/nonexistent/$(touch ${marker}) ; touch ${marker}`);
     assert.ok(out.includes('Its folder is gone'));
     assert.ok(!fs.existsSync(marker));
+  });
+});
+
+describe('restore prompt script with no recorded folder (WARDEN-2315)', () => {
+  // The script run at sh level.
+  // A stub login shell: `-i -c CMD` evals CMD (as the y branch invokes it), bare exec exits.
+  const stubShell = `/tmp/warden-2315-stub-${process.pid}`;
+  fs.writeFileSync(stubShell, '#!/bin/sh\n[ "$1" = -i ] && eval "$3"\nexit 0\n', { mode: 0o755 });
+  after(() => fs.rmSync(stubShell, { force: true }));
+  const run = (restoreCmd, cwd, input) => execFileSync('sh', buildRestorePromptArgv(restoreCmd, cwd).slice(1), {
+    encoding: 'utf8', cwd: '/', input, env: { ...process.env, SHELL: stubShell },
+  });
+  const NOTICE = 'No folder was recorded for this chat.\nThis shell started in:\n  /\n';
+  const PROMPT = 'This chat was running:\n  echo hi\nRun it? [y/N] ';
+
+  it('an empty or absent cwd prints the notice before the unchanged y/N question', () => {
+    for (const cwd of ['', undefined]) assert.equal(run('echo hi', cwd, 'n\n'), NOTICE + PROMPT, String(cwd));
+  });
+
+  it('n, empty or anything else never runs the command; only y does', () => {
+    const marker = `/tmp/warden-2315-ran-${process.pid}`;
+    const cmd = `touch ${marker}`;
+    try {
+      for (const answer of ['n\n', '\n', '', 'maybe\n']) {
+        run(cmd, '', answer);
+        assert.ok(!fs.existsSync(marker), JSON.stringify(answer));
+      }
+      run(cmd, '', 'y\n');
+      assert.ok(fs.existsSync(marker), 'y runs it');
+    } finally { fs.rmSync(marker, { force: true }); }
+  });
+
+  it('a real folder prints nothing extra; a vanished folder keeps the "Its folder is gone" wording', () => {
+    assert.equal(run('echo hi', '/tmp', 'n\n'), PROMPT);
+    const gone = `/nonexistent/warden-2315-${process.pid}`;
+    assert.equal(run('echo hi', gone, 'n\n'), `Its folder is gone:\n  ${gone}\nThis shell started in:\n  /\n` + PROMPT);
   });
 });
 
@@ -253,6 +306,16 @@ describe('folder notice (real local tmux, WARDEN-2293)', { skip: !tmuxPresent &&
     const out = await pane(s);
     assert.match(out, /^Its folder is gone:$/m);
     assert.ok(out.includes(dir), 'names the missing path');
+    await runLocalTmux(['send-keys', '-t', s, 'echo live$((1+1))', 'Enter']);
+    await pollUntil(async () => /^live2$/m.test(await pane(s)), { what: 'a live shell', timeout: 8000 });
+  });
+
+  it('WARDEN-2315: no recorded folder: the pane says so and where the shell started, then an ordinary shell works', async () => {
+    const s = await start('unrecorded', '');
+    await pollUntil(async () => /This shell started in:\n\s+\//.test(await pane(s)), { what: 'the notice', timeout: 8000 });
+    const out = await pane(s);
+    assert.match(out, /^No folder was recorded for this chat\.$/m);
+    assert.ok(!/Its folder is gone/.test(out));
     await runLocalTmux(['send-keys', '-t', s, 'echo live$((1+1))', 'Enter']);
     await pollUntil(async () => /^live2$/m.test(await pane(s)), { what: 'a live shell', timeout: 8000 });
   });
