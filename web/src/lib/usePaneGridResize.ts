@@ -416,15 +416,14 @@ export function usePaneGridResize({ cols, rows, gridMounted, effectiveMax, showG
   // panes); rows keep `minmax(0,…)` so the grid reflows at any height (the row
   // floor is a drag limit, enforced in beginDrag, not a layout limit). Equal
   // ratios (all 1) reduce these to today's exact `repeat(n, minmax(…,1fr))`.
-  // Maximize collapses to a single track and shows no gutters.
-  const colTpl = effectiveMax
-    ? 'minmax(9rem, 1fr)'
-    : colRatios.map((r) => `minmax(9rem, ${r}fr)`).join(' ');
-  const rowTpl = effectiveMax
-    ? 'minmax(0, 1fr)'
-    : rowRatios.map((r) => `minmax(0, ${r}fr)`).join(' ');
+  // Expanding a pane (WARDEN-2309) does NOT touch the templates: the expanded pane
+  // is overlaid on the grid while every other pane keeps its cell (hidden, not
+  // removed), so the tracks — and therefore every hidden pane's size — stay put.
+  // Only the gutters are suppressed while a pane is expanded (showGutters).
+  const colTpl = colRatios.map((r) => `minmax(9rem, ${r}fr)`).join(' ');
+  const rowTpl = rowRatios.map((r) => `minmax(0, ${r}fr)`).join(' ');
   // Internal-gutter center positions (px from the grid's content-box left/top),
-  // derived from the live ratios + the measured geometry. Empty while maximized
+  // derived from the live ratios + the measured geometry. Empty while a pane is expanded
   // or when fewer than 2 tracks exist on an axis (no internal gutters). The
   // column call passes the 9rem floor in px so the centers model the template's
   // `minmax(9rem, …)` distribution and track the RENDERED gutters even when the

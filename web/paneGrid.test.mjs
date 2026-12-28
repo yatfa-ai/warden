@@ -41,7 +41,7 @@ const { code } = await transformWithOxc(src, paneGridPath, {});
 const tmpDir = mkdtempSync(join(tmpdir(), 'warden-paneGrid-test-'));
 const tmpFile = join(tmpDir, 'paneGrid.mjs');
 writeFileSync(tmpFile, code);
-const { resolveVisibleTiles, gridShape, equalRatios, effectiveRatios, redistributeRatios, resolveJunctionAxis, gutterCenters, resolveTrackWidths, swapPanes, PANE_COL_FLOOR_REM, PANE_ROW_FLOOR_REM } = await import(tmpFile);
+const { resolveVisibleTiles, paneTileMode, gridShape, equalRatios, effectiveRatios, redistributeRatios, resolveJunctionAxis, gutterCenters, resolveTrackWidths, swapPanes, PANE_COL_FLOOR_REM, PANE_ROW_FLOOR_REM } = await import(tmpFile);
 rmSync(tmpDir, { recursive: true, force: true });
 
 // --- Load the REAL uiStore.ts (WARDEN-1530: the store now owns the WARDEN-521 clear) --
@@ -116,14 +116,37 @@ test('no maximized id renders every tile', () => {
   assert.deepEqual(visible.map((t) => t.id), ['A', 'B', 'C']);
 });
 
-test('effectiveMax null on a stale id means the grid template is NOT pinned to 1 column', () => {
-  // PaneGrid computes cols/rows from visible.length and forces a 1x1 template
-  // only while effectiveMax is set. A stale id must NOT pin the layout: with two
-  // remaining tiles the reflowed grid is 2 columns, not 1.
+test('effectiveMax null on a stale id means every tile is presented in the grid (none hidden)', () => {
+  // A stale id must NOT leave the remaining panes hidden behind a pane that is gone.
   const arr = tiles(['B', 'C']);
-  const { effectiveMax, visible } = resolveVisibleTiles('A', arr);
-  const cols = effectiveMax ? 1 : Math.ceil(Math.sqrt(visible.length));
-  assert.equal(cols, 2, 'two remaining panes reflow to a 2-column grid, not a stale 1-column');
+  const { effectiveMax } = resolveVisibleTiles('A', arr);
+  assert.deepEqual(arr.map((t) => paneTileMode(effectiveMax, t.id)), ['grid', 'grid']);
+});
+
+console.log('\nexpanding hides, never removes (WARDEN-2309)');
+
+test('paneTileMode: nothing expanded => every tile is "grid"', () => {
+  assert.deepEqual(['A', 'B', 'C'].map((id) => paneTileMode(null, id)), ['grid', 'grid', 'grid']);
+});
+
+test('paneTileMode: the expanded pane is "expanded" and EVERY other open pane is "hidden" (still rendered, not dropped)', () => {
+  const arr = tiles(['A', 'B', 'C']);
+  const { effectiveMax } = resolveVisibleTiles('B', arr);
+  assert.deepEqual(arr.map((t) => paneTileMode(effectiveMax, t.id)), ['hidden', 'expanded', 'hidden']);
+  assert.equal(arr.length, 3, 'the tile list the grid renders is unchanged by expanding');
+});
+
+test('restoring (maximized back to null) puts every tile back to "grid"', () => {
+  const arr = tiles(['A', 'B']);
+  assert.deepEqual(arr.map((t) => paneTileMode(resolveVisibleTiles(null, arr).effectiveMax, t.id)), ['grid', 'grid']);
+});
+
+test('closing the expanded pane leaves a grid showing every remaining pane', () => {
+  const store = storeWith(['A', 'B', 'C'], 'B');
+  store.getState().setOpenPanes((p) => p.filter((x) => x !== 'B'));
+  const arr = tiles(openPanesOf(store));
+  const { effectiveMax } = resolveVisibleTiles(store.getState().maximized, arr);
+  assert.deepEqual(arr.map((t) => paneTileMode(effectiveMax, t.id)), ['grid', 'grid']);
 });
 
 console.log('\nwiring: the uiStore drops a removed pane\'s maximized id (WARDEN-521)');

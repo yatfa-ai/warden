@@ -1,25 +1,24 @@
-// Pure derivation of which grid tiles are visible, given the (possibly stale)
+// Pure resolution of the expanded (maximized) pane, given the (possibly stale)
 // maximized pane id and the workspace's open tiles. Extracted from PaneGrid so
 // the stale-maximized contract is unit-testable against the real function.
 //
-// Maximize is a single piece of UI state holding the maximized pane's id. The
-// grid renders `visible` — normally every open tile, but just the maximized one
-// when something is maximized. The hazard: when the maximized pane is closed,
-// killed, or dragged into another workspace, App removes it from the open-tile
-// list but (pre-WARDEN-521) did NOT clear the maximized id. The id then pointed
-// at a tile no longer in the grid, `tiles.filter(t => t.id === maximized)`
-// produced an empty array, and the whole grid went blank until a workspace
-// switch reset the id. The uiStore now enforces the clear (setOpenPanes drops a
-// removed pane's id; every workspace switch resets it), but this
-// guard makes the grid robust to any path that leaves a stale id behind: a
-// maximized id whose tile is gone behaves as "not maximized", so the grid can
-// never blank — it falls back to the normal multi-tile view.
+// Maximize is a single piece of UI state holding the maximized pane's id. Since
+// WARDEN-2309 the grid renders EVERY open tile either way — the maximized one is
+// overlaid on the grid and the others are hidden (see paneTileMode) — so
+// expanding never unmounts a terminal. The hazard that remains: when the
+// maximized pane is closed, killed, or dragged into another workspace, it leaves
+// the open-tile list but (pre-WARDEN-521) the maximized id was not cleared, so
+// every remaining pane would stay hidden behind a pane that no longer exists.
+// The uiStore now enforces the clear (setOpenPanes drops a removed pane's id;
+// every workspace switch resets it), but this guard makes the grid robust to any
+// path that leaves a stale id behind: a maximized id whose tile is gone behaves
+// as "not maximized", so the grid can never blank — it shows every tile.
 //
 // Returns the effective maximized id (null when the stored id is stale or there
-// is nothing maximized) and the tiles to render. PaneGrid also uses effectiveMax
-// to decide the grid template (1×1 while a real pane is maximized, else the
-// reflowed cols×rows) and the per-tile "maximized" flag, so a stale id can never
-// pin the grid to a single column either.
+// is nothing maximized) and `visible`, the tiles the user can currently see:
+// normally every open tile, just the maximized one while a real pane is expanded.
+// PaneGrid feeds effectiveMax to paneTileMode (per-tile presentation) and uses it
+// to suppress the resize gutters.
 
 export function resolveVisibleTiles<T extends { id: string }>(
   maximized: string | null,
@@ -29,6 +28,19 @@ export function resolveVisibleTiles<T extends { id: string }>(
     maximized && tiles.some((t) => t.id === maximized) ? maximized : null;
   const visible = effectiveMax ? tiles.filter((t) => t.id === effectiveMax) : tiles;
   return { effectiveMax, visible };
+}
+
+// How a tile is presented in the grid (WARDEN-2309). Expanding a pane only changes
+// what is SHOWN: the expanded pane is overlaid on the whole grid ('expanded') and
+// every other pane keeps its cell, laid out exactly as before but not painted
+// ('hidden'), so its terminal stays attached and keeps its size, scrollback and
+// selection. With nothing expanded every tile is 'grid'. `effectiveMax` is the
+// already-resolved id from resolveVisibleTiles, so a stale id yields all 'grid'.
+export type PaneTileMode = 'grid' | 'expanded' | 'hidden';
+
+export function paneTileMode(effectiveMax: string | null, id: string): PaneTileMode {
+  if (!effectiveMax) return 'grid';
+  return effectiveMax === id ? 'expanded' : 'hidden';
 }
 
 // --- Draggable resize gutters (WARDEN-660) -----------------------------------

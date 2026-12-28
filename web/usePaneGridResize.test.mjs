@@ -524,13 +524,14 @@ test('resetAxis / resetBothAxes wrappers stop propagation and commit the reset',
   assert.equal(store.rowCalls.length, 2);
 });
 
-test('maximized => single-track templates; non-maximized => per-track minmax(9rem, Nfr) columns / minmax(0, Nfr) rows', () => {
+test('templates are per-track minmax(9rem, Nfr) columns / minmax(0, Nfr) rows, and expanding a pane (effectiveMax) does NOT change them (WARDEN-2309)', () => {
   let d = setup({ storeOver: { col: [2, 1], row: [1, 3] } });
   assert.equal(d.state.colTpl, 'minmax(9rem, 2fr) minmax(9rem, 1fr)');
   assert.equal(d.state.rowTpl, 'minmax(0, 1fr) minmax(0, 3fr)');
+  // The hidden panes keep their cells, so the tracks (and their sizes) must be untouched.
   d = setup({ storeOver: { col: [2, 1], row: [1, 3] }, argsOver: { effectiveMax: 'pane-1' } });
-  assert.equal(d.state.colTpl, 'minmax(9rem, 1fr)');
-  assert.equal(d.state.rowTpl, 'minmax(0, 1fr)');
+  assert.equal(d.state.colTpl, 'minmax(9rem, 2fr) minmax(9rem, 1fr)');
+  assert.equal(d.state.rowTpl, 'minmax(0, 1fr) minmax(0, 3fr)');
 });
 
 test('mounting the grid measures it and derives gutter centers (col from width+gap, row from height+gap); showGutters=false yields none', () => {
