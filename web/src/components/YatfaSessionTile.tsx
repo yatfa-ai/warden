@@ -74,9 +74,11 @@ interface Props {
   onFocus: () => void;
   onClose: () => void;
   onToggleMax: () => void;
+  /** WARDEN-2321: set once the agents feed ended (Settings disconnect, lost access); null while it is open. */
+  endedByFeed?: { reason: string } | null;
 }
 
-export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocus, onClose, onToggleMax }: Props) {
+export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocus, onClose, onToggleMax, endedByFeed = null }: Props) {
   const [state, setState] = useState<TileState>({ kind: 'preparing' });
   const [attempt, setAttempt] = useState(0);
   const [pane, setPane] = useState<PaneView>(initialPaneView);
@@ -89,7 +91,7 @@ export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocu
   currentRef.current = { fontSize, mode, focused };
   const sentRef = useRef<OutboundState | null>(null);
   const src = state.kind === 'ready' ? state.src : null;
-  const accessEnded = pane.accessEnded !== null;
+  const accessEnded = pane.accessEnded !== null || endedByFeed !== null;
 
   useEffect(() => {
     let cancelled = false;
@@ -180,10 +182,15 @@ export function YatfaSessionTile({ id, agentId, name, focused, maximized, onFocu
       {state.kind === 'ready' && accessEnded ? (
         <div className="flex flex-1 min-h-0 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground" data-testid="yatfa-session-access-ended">
           <p>Access to this session has ended.</p>
-          {pane.accessEnded?.reason && <p>{pane.accessEnded.reason}</p>}
-          <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-accent/50" onClick={(e) => { e.stopPropagation(); retry(); }}>
-            Try again
-          </button>
+          {pane.accessEnded?.reason ?? endedByFeed?.reason ? <p>{pane.accessEnded?.reason ?? endedByFeed?.reason}</p> : null}
+          {pane.accessEnded !== null ? (
+            <button type="button" className="rounded border border-border px-2 py-0.5 hover:bg-accent/50" onClick={(e) => { e.stopPropagation(); retry(); }}>
+              Try again
+            </button>
+          ) : (
+            // The feed never reopens after `ended`, so retrying cannot help.
+            <p>Connect again in Settings, then close and reopen this pane.</p>
+          )}
         </div>
       ) : state.kind === 'ready' ? (
         <webview partition={state.partition} src={state.src} ref={webviewRef} className="flex-1 min-h-0 w-full" data-testid="yatfa-session-webview" />

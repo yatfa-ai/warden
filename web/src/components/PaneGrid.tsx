@@ -31,7 +31,7 @@ import {
 import { usePaneGridResize, HANDLE_W_PX, HANDLE_HALF_PX } from '@/lib/usePaneGridResize';
 import { PANE_DRAG_MIME } from '@/lib/dnd';
 import { resolveActingChat } from '@/lib/actingChat';
-import { parseYatfaSessionPaneId, yatfaSessionPaneName } from '@/lib/yatfaSessionPane';
+import { parseYatfaSessionPaneId, yatfaPaneEndedByFeed, yatfaSessionPaneName } from '@/lib/yatfaSessionPane';
 import { useYatfaAgents } from '@/lib/useYatfaAgents';
 
 export interface OpenTile { id: string }
@@ -483,7 +483,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
                   <div data-pane-body className={mode === 'expanded' ? 'absolute inset-0 z-20' : 'h-full min-h-0 min-w-0'}
                     style={mode === 'expanded' && (expandOffset.x || expandOffset.y) ? { transform: `translate(${expandOffset.x}px, ${expandOffset.y}px)` } : undefined}>
                   {sessionAgentId !== null ? (
-                    <YatfaSessionTile id={t.id} agentId={sessionAgentId} name={yatfaAgentName(sessionAgentId)}
+                    <YatfaSessionTile id={t.id} agentId={sessionAgentId} name={yatfaAgentName(sessionAgentId)} endedByFeed={yatfaPaneEndedByFeed(yatfaState.ended)}
                       focused={focused === t.id} maximized={effectiveMax === t.id}
                       onFocus={() => onFocus(t.id)} onClose={() => onClose(t.id)} onToggleMax={() => onToggleMax(t.id)} />
                   ) : (

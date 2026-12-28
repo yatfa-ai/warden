@@ -43,3 +43,26 @@ export function yatfaSessionPaneNotice(reason: YatfaSessionPaneFailure): string 
 export function yatfaSessionPaneName(agentName: string | null | undefined): string {
   return typeof agentName === 'string' && agentName !== '' ? agentName : 'yatfa agent';
 }
+
+/**
+ * WARDEN-2321 — a Session pane's own account of why the agents feed ended, or
+ * null while the feed is open. The feed's terminal `ended` frame never reopens
+ * (until the pane is closed and opened again), so every ended state is folded
+ * into the pane's access-ended notice, each in neutral plain words: a transient
+ * `failed` therefore reads as "lost its link", never as a revoked account, and
+ * closing then reopening the pane starts a fresh feed. The server's `message`
+ * is NEVER used (it may name the account — same rule as ACCESS_ENDED_LINE).
+ */
+export function yatfaPaneEndedByFeed(ended: { readonly state: string } | null): { reason: string } | null {
+  if (ended === null || typeof ended !== 'object') return null;
+  switch (ended.state) {
+    case 'disconnected':
+      return { reason: 'Warden was disconnected from yatfa.' };
+    case 'access_ended':
+      return { reason: 'Your yatfa access ended.' };
+    case 'unreadable':
+      return { reason: 'Warden could not read its yatfa connection.' };
+    default:
+      return { reason: 'Warden lost its link to yatfa.' };
+  }
+}
