@@ -423,14 +423,16 @@ describe('POST /api/respawn', () => {
     assert.deepEqual(preflightCalls, []);
   });
 
-  it('an EMPTY stored cmd with NO cwd is a valid respawn (the login shell): kill-session then new-session with no command args', async () => {
+  it('an EMPTY stored cmd with NO cwd is a valid respawn (the login shell): kill-session then new-session into the WARDEN-2315 notice wrapper (no -c)', async () => {
     chatsById.sh = tmuxChat('sh', { cmd: '', cwd: '' });
     markAlive('sh');
     const r = await post('/api/respawn', { id: 'sh' });
     assert.deepEqual(r, { status: 200, body: { ok: true } });
     // set-hook is the WARDEN-2305 closed-shell hook plumbing (disarm before kill, arm after spawn) — covered by its own test below.
-    assert.deepEqual(subcommands().filter((s) => s !== 'has-session' && s !== 'set-hook'), ['kill-session', 'new-session']);
-    assert.deepEqual(tmuxArgs('new-session'), ['new-session', '-d', '-s', 'sh', '-x', '120', '-y', '32']);
+    // The wrapper script is multi-line, so its continuation lines also land in calls(); keep only the real tmux verbs.
+    assert.deepEqual(subcommands().filter((s) => ['kill-session', 'new-session'].includes(s)), ['kill-session', 'new-session']);
+    const expected = ['new-session', '-d', '-s', 'sh', '-x', '120', '-y', '32', ...buildFolderNoticeArgv('')].map((a) => `${a}\x1f`).join('');
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes(expected), 'new-session got the notice wrapper with an empty $1 and no -c');
     assert.equal(isAlive('sh'), true);
   });
 
@@ -438,7 +440,7 @@ describe('POST /api/respawn', () => {
     chatsById.hk = tmuxChat('hk', { cmd: '', cwd: '' });
     chatsById.hkc = tmuxChat('hkc', { cmd: claudeStub, cwd: '' });
     markAlive('hk'); markAlive('hkc');
-    const verbs = () => calls().filter((a) => a[0] !== 'has-session').map((a) => a[0] + (a[1] === '-gu' ? ':disarm' : a[1] === '-g' ? ':arm' : ''));
+    const verbs = () => calls().filter((a) => ['set-hook', 'kill-session', 'new-session'].includes(a[0])).map((a) => a[0] + (a[1] === '-gu' ? ':disarm' : a[1] === '-g' ? ':arm' : ''));
     assert.equal((await post('/api/respawn', { id: 'hk' })).status, 200);
     assert.deepEqual(verbs(), ['set-hook:disarm', 'kill-session', 'new-session', 'set-hook:arm']);
     fs.writeFileSync(logFile, '');
@@ -477,15 +479,25 @@ describe('POST /api/respawn', () => {
     assert.equal(argv[5], '/tmp', 'the recorded folder rides as $2');
   });
 
-  it('WARDEN-2242: a chat with no cwd respawns exactly as before (no wrapper argv), with or without its own cmd', async () => {
+  it('WARDEN-2315: a cmd-less chat with no recorded cwd respawns into the wrapper argv with an empty $1 (no -c); a restoreCmd chat with no cwd gets the prompt argv; an own-cmd chat is unchanged', async () => {
     chatsById.a = tmuxChat('a', { cmd: '', cwd: '' });
     chatsById.b = tmuxChat('b', { cmd: '', cwd: '', restoreCmd: '   ' });
     chatsById.c = tmuxChat('c', { cmd: 'bash -l', cwd: '', restoreCmd: 'claude --resume' });
-    for (const id of ['a', 'b', 'c']) assert.equal((await post('/api/respawn', { id })).status, 200, id);
-    const ns = callsOf('new-session');
-    assert.deepEqual(ns[0], ['new-session', '-d', '-s', 'a', '-x', '120', '-y', '32']);
-    assert.deepEqual(ns[1], ['new-session', '-d', '-s', 'b', '-x', '120', '-y', '32']);
-    assert.deepEqual(ns[2], ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', 'bash', '-l']);
+    chatsById.d = tmuxChat('d', { cmd: '', cwd: '', restoreCmd: 'claude --resume X' });
+    const { cwd: _unset, ...noCwdKey } = tmuxChat('e', { cmd: '' });
+    chatsById.e = noCwdKey;
+    for (const id of ['a', 'b', 'c', 'd', 'e']) assert.equal((await post('/api/respawn', { id })).status, 200, id);
+    const log = fs.readFileSync(logFile, 'utf8');
+    const line = (session, tail) => ['new-session', '-d', '-s', session, '-x', '120', '-y', '32', ...tail].map((a) => `${a}\x1f`).join('');
+    const notice = buildFolderNoticeArgv('');
+    assert.equal(notice[4], '', 'the empty folder rides as $1');
+    assert.ok(log.includes(line('a', notice)), 'cmd-less chat with no cwd got the notice argv');
+    assert.ok(log.includes(line('b', notice)), 'an unusable restoreCmd falls back to the notice argv');
+    assert.ok(log.includes(line('e', notice)), 'a record with no cwd key counts as never recorded');
+    const prompt = buildRestorePromptArgv('claude --resume X', '');
+    assert.equal(prompt.length, 5, 'no $2 when no folder was recorded');
+    assert.ok(log.includes(line('d', prompt)), 'restoreCmd chat with no cwd got the prompt argv');
+    assert.deepEqual(callsOf('new-session').find((a) => a[3] === 'c'), ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', 'bash', '-l'], 'own-cmd chat is unwrapped');
   });
 
   it('WARDEN-2302: a chat with its own cmd AND a cwd respawns into the own-cmd wrapper argv (cwd kept; restoreCmd ignored)', async () => {

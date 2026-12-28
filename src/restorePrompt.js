@@ -19,8 +19,15 @@
 // recorded folder ($2, optional) is checked here: when it is set but no longer a
 // directory, the prompt says so and names where the shell actually started,
 // before asking. $2 is a positional parameter like $1, never script text.
+//
+// WARDEN-2315: a chat whose folder was never recorded ($2 empty or absent) gets
+// the sibling notice instead of silence — the shell landed in the home
+// directory and the user would otherwise believe it was restored in place.
+// The check branches on emptiness FIRST: `[ ! -d "" ]` is true, so testing
+// directory-ness alone would claim an unrecorded folder is "gone".
 export const RESTORE_PROMPT_SCRIPT = [
-  'if [ -n "$2" ] && [ ! -d "$2" ]; then printf \'Its folder is gone:\\n  %s\\nThis shell started in:\\n  %s\\n\' "$2" "$(pwd)"; fi',
+  'if [ -z "$2" ]; then printf \'No folder was recorded for this chat.\\nThis shell started in:\\n  %s\\n\' "$(pwd)"',
+  'elif [ ! -d "$2" ]; then printf \'Its folder is gone:\\n  %s\\nThis shell started in:\\n  %s\\n\' "$2" "$(pwd)"; fi',
   'printf \'This chat was running:\\n  %s\\nRun it? [y/N] \' "$1"',
   'IFS= read -r answer',
   'case "$answer" in',
@@ -31,8 +38,8 @@ export const RESTORE_PROMPT_SCRIPT = [
 
 // Pure: the argv tmux launches in place of the default shell. argv[4] is the
 // restoreCmd, verbatim; argv[5] (only when a non-empty cwd is given) is the
-// chat's recorded folder, verbatim. Legacy records without a cwd get the
-// five-element argv and no folder notice.
+// chat's recorded folder, verbatim. Records without a cwd get the five-element
+// argv; the script then says no folder was recorded (WARDEN-2315).
 export function buildRestorePromptArgv(restoreCmd, cwd) {
   const argv = ['sh', '-c', RESTORE_PROMPT_SCRIPT, 'warden-restore', restoreCmd];
   if (typeof cwd === 'string' && cwd) argv.push(cwd);
@@ -44,17 +51,23 @@ export function buildRestorePromptArgv(restoreCmd, cwd) {
 // (WARDEN-2276): `tmux new-session -c <missing dir>` exits 0 and the shell lands
 // in the home directory, so the user would believe it was restored in place.
 // The folder travels as positional $1, never script text. No prompt and no
-// stdin read: it prints the notice only when $1 is not a directory, then ends
-// in an ordinary shell, exactly as the prompt script does.
+// stdin read: it prints the notice only when $1 is empty or not a directory, then
+// ends in an ordinary shell, exactly as the prompt script does.
+//
+// WARDEN-2315: an empty $1 (the folder was never recorded) prints "No folder was
+// recorded for this chat." plus where the shell started. Emptiness is checked
+// before directory-ness, since `[ ! -d "" ]` is true and would say "gone".
 export const FOLDER_NOTICE_SCRIPT = [
-  'if [ ! -d "$1" ]; then printf \'Its folder is gone:\\n  %s\\nThis shell started in:\\n  %s\\n\' "$1" "$(pwd)"; fi',
+  'if [ -z "$1" ]; then printf \'No folder was recorded for this chat.\\nThis shell started in:\\n  %s\\n\' "$(pwd)"',
+  'elif [ ! -d "$1" ]; then printf \'Its folder is gone:\\n  %s\\nThis shell started in:\\n  %s\\n\' "$1" "$(pwd)"; fi',
   'exec "${SHELL:-sh}"',
 ].join('\n');
 
-// Pure: argv[4] is the recorded folder, verbatim. null when there is no folder
-// to check (empty or non-string cwd) — the caller then boots the default shell.
+// Pure: argv[4] is the recorded folder, verbatim ('' when none was recorded).
+// null only for a non-string cwd, which is not a real record shape — the caller
+// then boots the default shell.
 export function buildFolderNoticeArgv(cwd) {
-  if (typeof cwd !== 'string' || !cwd) return null;
+  if (typeof cwd !== 'string') return null;
   return ['sh', '-c', FOLDER_NOTICE_SCRIPT, 'warden-restore', cwd];
 }
 

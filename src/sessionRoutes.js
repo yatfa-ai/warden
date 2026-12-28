@@ -320,12 +320,13 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
     // (winsession.js has no `sh`) respawn exactly as before.
     // WARDEN-2293: a plain-shell chat with a recorded folder but no restoreCmd
     // boots a notice-only wrapper, so a vanished folder is said out loud instead
-    // of silently landing in the home directory.
+    // of silently landing in the home directory. WARDEN-2315: the same wrapper
+    // is used when no folder was ever recorded, and says so.
     const plainShell = chat.cmd === '' && !(chat.host === LOCAL && isNativeLocal());
     const restoreCmd = plainShell ? normalizeRestoreCmd(chat.restoreCmd) : null;
     if (restoreCmd) spawnChat.argv = buildRestorePromptArgv(restoreCmd, chat.cwd);
     else if (plainShell) {
-      const notice = buildFolderNoticeArgv(chat.cwd);
+      const notice = buildFolderNoticeArgv(chat.cwd || '');
       if (notice) spawnChat.argv = notice;
     } else if (chat.cmd !== '' && !(chat.host === LOCAL && isNativeLocal())) {
       // WARDEN-2302: a chat with its OWN command and a recorded folder is
