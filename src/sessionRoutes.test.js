@@ -83,17 +83,21 @@ fs.chmodSync(claudeSpaced, 0o755);
 process.env.CLAUDE_CODE_EXECPATH = claudeStub;
 
 const { createSessionRouter } = await import('./sessionRoutes.js');
-const { loadCatalog, saveCatalog, stampCatalogCwd } = await import('./config.js');
+const { loadCatalog, saveCatalog, stampCatalogCwd, closedSessionsPath } = await import('./config.js');
 const { readEvents } = await import('./activity.js');
-const { buildRestorePromptArgv, buildFolderNoticeArgv, buildOwnCmdArgv } = await import('./restorePrompt.js');
+const { buildRestorePromptArgv, buildFolderNoticeArgv, buildOwnCmdArgv, buildCleanExitArgv } = await import('./restorePrompt.js');
+// WARDEN-2319: a local own-command chat's program is wrapped to record a clean exit.
+const cleanExit = (session, argv) => buildCleanExitArgv(closedSessionsPath, session, argv);
 
 const LOCAL = '(local)';
 const REMOTE = 'user@other.example';
 const activityFile = path.join(process.env.HOME, '.yatfa-warden', 'activity.jsonl');
 
+// One record per tmux call: every arg is followed by \x1f and the record by \n, so
+// split on the \x1f\n pair (the multi-line wrapper scripts contain bare newlines).
 const calls = () => fs.readFileSync(logFile, 'utf8')
-  .split('\n').filter((l) => l.length > 0)
-  .map((l) => l.split('\x1f').slice(0, -1));
+  .split('\x1f\n').filter((l) => l.length > 0)
+  .map((l) => l.split('\x1f'));
 const subcommands = () => calls().map((a) => a[0]);
 const callsOf = (sub) => calls().filter((a) => a[0] === sub);
 const markAlive = (name) => fs.writeFileSync(path.join(aliveDir, name), '');
@@ -497,14 +501,14 @@ describe('POST /api/respawn', () => {
     const prompt = buildRestorePromptArgv('claude --resume X', '');
     assert.equal(prompt.length, 5, 'no $2 when no folder was recorded');
     assert.ok(log.includes(line('d', prompt)), 'restoreCmd chat with no cwd got the prompt argv');
-    assert.deepEqual(callsOf('new-session').find((a) => a[3] === 'c'), ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', 'bash', '-l'], 'own-cmd chat is unwrapped');
+    assert.ok(log.includes(line('c', cleanExit('c', ['bash', '-l']))), 'own-cmd chat with no cwd: no folder wrapper, just the clean-exit recording');
   });
 
   it('WARDEN-2302: a chat with its own cmd AND a cwd respawns into the own-cmd wrapper argv (cwd kept; restoreCmd ignored)', async () => {
     chatsById.c = tmuxChat('c', { cmd: 'bash', cwd: '/tmp', restoreCmd: 'claude --resume' });
     assert.equal((await post('/api/respawn', { id: 'c' })).status, 200);
-    const argv = buildOwnCmdArgv('/tmp', ['bash'], 'bash');
-    assert.deepEqual(argv.slice(4), ['/tmp', 'bash', 'bash']);
+    const argv = buildOwnCmdArgv('/tmp', cleanExit('c', ['bash']), 'bash');
+    assert.deepEqual(argv.slice(4), ['/tmp', 'bash', ...cleanExit('c', ['bash'])], 'the clean-exit wrapper is the PROGRAM of the missing-folder wrapper');
     const expected = ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/tmp', ...argv]
       .map((a) => `${a}\x1f`).join('');
     assert.ok(fs.readFileSync(logFile, 'utf8').includes(expected), 'new-session got the own-cmd wrapper argv after -c cwd');
@@ -540,7 +544,7 @@ describe('POST /api/respawn', () => {
     // The wrapper script is multi-line, so compare the raw shim log text.
     assert.ok(fs.readFileSync(logFile, 'utf8').includes(
       ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/work',
-        ...buildOwnCmdArgv('/work', [claudeStub, '--flag', 'value'], 'claude --flag value')]
+        ...buildOwnCmdArgv('/work', cleanExit('c', [claudeStub, '--flag', 'value']), 'claude --flag value')]
         .map((a) => `${a}\x1f`).join('')));
   });
 
@@ -624,7 +628,7 @@ describe('POST /api/respawn-stopped (WARDEN-2246)', () => {
     await saveCatalog([entry('dead-own', { cmd: 'mytool --x', cwd: '/tmp' })]);
     const r = await post('/api/respawn-stopped', { host: LOCAL });
     assert.deepEqual(r.body.restored, [`${LOCAL}:dead-own`]);
-    const argv = buildOwnCmdArgv('/tmp', ['mytool', '--x'], 'mytool --x');
+    const argv = buildOwnCmdArgv('/tmp', cleanExit('dead-own', ['mytool', '--x']), 'mytool --x');
     assert.ok(fs.readFileSync(logFile, 'utf8').includes(
       ['new-session', '-d', '-s', 'dead-own', '-x', '120', '-y', '32', '-c', '/tmp', ...argv].map((a) => `${a}\x1f`).join('')));
   });
@@ -865,7 +869,7 @@ describe('POST /api/resume', () => {
     assert.equal(r.body.chat.active, true);
     assert.deepEqual(tmuxArgs('new-session'),
       ['new-session', '-d', '-s', 'resume-abcdef12', '-x', '120', '-y', '32', '-c', '/proj',
-        claudeStub, '--resume', sid, '--dangerously-skip-permissions']);
+        ...cleanExit('resume-abcdef12', [claudeStub, '--resume', sid, '--dangerously-skip-permissions'])]);
     assert.deepEqual(await loadCatalog(), [
       { kind: 'tmux', host: LOCAL, session: 'resume-abcdef12', name: 'resume abcdef12', cwd: '/proj', cmd: `${claudeStub} --resume ${sid} --dangerously-skip-permissions` },
     ]);
@@ -995,7 +999,7 @@ describe('POST /api/spawn', () => {
     assert.equal(r.body.chat.name, 'named1');
     assert.equal(r.body.chat.temporary, undefined);
     assert.deepEqual(tmuxArgs('new-session'),
-      ['new-session', '-d', '-s', 'named1', '-x', '120', '-y', '32', '-c', '/w', claudeStub, '--dangerously-skip-permissions']);
+      ['new-session', '-d', '-s', 'named1', '-x', '120', '-y', '32', '-c', '/w', ...cleanExit('named1', [claudeStub, '--dangerously-skip-permissions'])]);
     // The catalog stores the RAW user-level cmd (bare claude), not the resolved path.
     assert.deepEqual(await loadCatalog(), [{ kind: 'tmux', host: LOCAL, session: 'named1', name: 'named1', cwd: '/w', cmd: 'claude --dangerously-skip-permissions' }]);
   });
@@ -1035,6 +1039,7 @@ describe('POST /api/spawn', () => {
     assert.equal(r.body.chat.cmd, `"${claudeSpaced}" --dangerously-skip-permissions`);
     const argv = tmuxArgs('new-session');
     assert.deepEqual(argv.slice(-2), [claudeSpaced, '--dangerously-skip-permissions']);
+
   });
 
   it('records a spawned event with the chat id, host, role and name', async () => {

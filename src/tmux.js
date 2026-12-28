@@ -6,6 +6,7 @@ import { runTmux, attachTmux, attachInteractiveTmux, toMsysPath, splitCmd, build
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { isNativeLocal } from './winsession.js';
+import { buildCleanExitArgv } from './restorePrompt.js';
 import { isCompanionTransportEnabled, isCompanionExcludedHost, hasSession as companionHasSession, spawnSession, killSession, resize as companionResize, send as companionSend, sendKey as companionSendKey, attachSession as companionAttachSession, execInContext } from './companion.js';
 
 const sess = (chat, cfg) => (chat && chat.session) || (cfg && cfg.tmuxSession) || 'agent';
@@ -342,7 +343,7 @@ export async function resize(chat, cfg, _cols, _rows, deps = {}) {
 // because its shell exited (most `exit`/Ctrl-D endings never fired it), while the
 // global form fires for both and still stays silent on `kill-server`. Each armed
 // session gets its own indexed hook that only matches its own name, so unarmed
-// sessions (cmd chats, sessions warden did not spawn) write nothing, and the hook
+// sessions (cmd chats — they record a clean exit instead, WARDEN-2319 — and sessions warden did not spawn) write nothing, and the hook
 // removes itself after it fires. A user's own `session-closed` hook (index 0) is
 // never replaced.
 const SAFE_SESSION_RE = /^[A-Za-z0-9_-]+$/;
@@ -368,21 +369,56 @@ export function buildClosedHookArgs(session, marker) {
   return ['set-hook', '-g', `session-closed[${idx}]`, hook];
 }
 
-// Arm a freshly spawned LOCAL plain shell, and forget any earlier close of that
-// name. Entirely best-effort: neither step may fail the spawn.
-async function armClosedHook(chat, s, run, deps) {
+// Forget any earlier close of this session name, so a restored/respawned chat
+// never inherits a stale marker line. Runs BEFORE new-session: a cmd chat whose
+// command exits 0 at once appends its own line, which must not be erased by a
+// clear that runs afterwards. Best-effort: never fails the spawn.
+async function clearClosedMarker(s, deps) {
   if (!SAFE_SESSION_RE.test(s)) return;
   // config.js is imported lazily: its paths are fixed from $HOME at first import,
   // and most of this module's importers (CLI, tests) never spawn a local shell.
-  const cfgMod = await import('./config.js');
   try {
+    const cfgMod = await import('./config.js');
     await (deps.clearClosedSession ?? cfgMod.clearClosedSession)(s);
   } catch (err) {
     console.warn(`Failed to clear closed-session marker for ${s}:`, err instanceof Error ? err.message : String(err));
   }
-  // A chat with its own cmd stays restorable when it ends (a crashing command is
-  // not a deliberate close). `chat.argv` (restore prompt / folder notice wrappers)
-  // is still a plain shell: only `cmd` decides.
+}
+
+// WARDEN-2319: for a LOCAL chat with its own command, wrap the program so a clean
+// exit (status 0) is recorded in the closed-sessions marker (restorePrompt.js
+// buildCleanExitArgv). Returns `cmdParts` unchanged (best-effort, unwrapped) for
+// remote hosts, containers, native Windows, an empty command, or an unsafe
+// session name / marker path. Callers that build their own wrapper around the
+// program (respawnChat's missing-folder prompt) pass the bare program argv here
+// first, so the recording wraps the final program and nothing else.
+export async function cleanExitCmdArgv(chat, cmdParts, deps = {}) {
+  try {
+    if (!chat || chat.host !== '(local)' || chat.container) return cmdParts;
+    if (!Array.isArray(cmdParts) || cmdParts.length === 0) return cmdParts;
+    if ((deps.isNativeLocal ?? isNativeLocal)()) return cmdParts;
+    const s = sess(chat, null);
+    if (!SAFE_SESSION_RE.test(s)) return cmdParts;
+    const cfgMod = await import('./config.js');
+    const marker = deps.closedSessionsPath ?? cfgMod.closedSessionsPath;
+    if (!SAFE_MARKER_RE.test(marker)) return cmdParts;
+    await fsp.mkdir(path.dirname(marker), { recursive: true });
+    return buildCleanExitArgv(marker, s, cmdParts) ?? cmdParts;
+  } catch (err) {
+    console.warn('Failed to wrap command for clean-exit recording:', err instanceof Error ? err.message : String(err));
+    return cmdParts;
+  }
+}
+
+// Arm a freshly spawned LOCAL plain shell. Entirely best-effort: it may not fail
+// the spawn.
+async function armClosedHook(chat, s, run, deps) {
+  if (!SAFE_SESSION_RE.test(s)) return;
+  const cfgMod = await import('./config.js');
+  // A chat with its own cmd is not armed with the session-closed hook (that hook
+  // fires on a crash too); its clean exit is recorded by the cleanExitCmdArgv
+  // wrapper instead. `chat.argv` (restore prompt / folder notice wrappers) is
+  // still a plain shell: only `cmd` decides.
   if (chat.cmd) return;
   if ((deps.isNativeLocal ?? isNativeLocal)()) return;
   const marker = deps.closedSessionsPath ?? cfgMod.closedSessionsPath;
@@ -439,7 +475,11 @@ export async function spawn(chat, _cfg, deps = {}) {
   // `chat.argv` (WARDEN-2242, the restore prompt) is an already-split argv that
   // REPLACES the splitCmd result verbatim — never re-split, so an element with
   // spaces/quotes stays one argument. Absent, the path above is unchanged.
-  const cmdParts = Array.isArray(chat.argv) ? chat.argv : (chat.cmd ? splitCmd(chat.cmd) : []);
+  let cmdParts = Array.isArray(chat.argv) ? chat.argv : (chat.cmd ? splitCmd(chat.cmd) : []);
+  // WARDEN-2319: a local own-command chat with no caller-built wrapper records a
+  // clean exit. (A caller-built `chat.argv` for an own-command chat — respawnChat's
+  // missing-folder prompt — wraps the program itself via cleanExitCmdArgv.)
+  if (chat.cmd && !Array.isArray(chat.argv)) cmdParts = await cleanExitCmdArgv(chat, cmdParts, deps);
   const args = ['new-session', '-d', '-s', s, '-x', '120', '-y', '32'];
   if (cwd) args.push('-c', cwd);
   args.push(...cmdParts);
@@ -464,6 +504,7 @@ export async function spawn(chat, _cfg, deps = {}) {
     return true;
   }
   const run = deps.runTmux ?? runTmux;
+  if (chat.host === '(local)' && !chat.container) await clearClosedMarker(s, deps);
   const r = await run(chat, args);
   if (!r.ok) throw new Error((r.stderr || '').trim() || `spawn failed (exit ${r.code})`);
   if (chat.host === '(local)' && !chat.container) await armClosedHook(chat, s, run, deps);
