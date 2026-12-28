@@ -3,6 +3,9 @@
 // executes them via the transport layer (ssh.js runTmux/attachTmux), which routes
 // to a remote host over SSH or to this machine locally. tmux is required everywhere.
 import { runTmux, attachTmux, attachInteractiveTmux, toMsysPath, splitCmd, buildAttachCommand, buildAttachRemoteScript, buildAttachInteractiveCommand, buildRunCommand } from './ssh.js';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { isNativeLocal } from './winsession.js';
 import { isCompanionTransportEnabled, isCompanionExcludedHost, hasSession as companionHasSession, spawnSession, killSession, resize as companionResize, send as companionSend, sendKey as companionSendKey, attachSession as companionAttachSession, execInContext } from './companion.js';
 
 const sess = (chat, cfg) => (chat && chat.session) || (cfg && cfg.tmuxSession) || 'agent';
@@ -322,6 +325,77 @@ export async function resize(chat, cfg, _cols, _rows, deps = {}) {
 // `deps` is an optional test seam (mirrors send's deps.runTmux): inject
 // isCompanionTransportEnabled / spawnSession / runTmux to drive the routing guard
 // + the exact argv without real ssh. Production callers omit it.
+// ---- closed-shell hook (WARDEN-2305, roadmap WARDEN-2231 "Closed is not dead") ----
+//
+// A shell the user ends on purpose (`exit`, Ctrl-D, kill-session) must leave the
+// working list; a chat lost with its tmux server (reboot, killed server) must
+// stay restorable. tmux's `session-closed` hook fires when a session ends inside
+// a LIVING server and does not fire when the server itself dies — the one signal
+// that tells the two apart. On a local plain shell, spawn arms it to append the
+// session name to the closed-sessions marker (config.js); discovery (chats.js)
+// reads the marker to drop the saved entry.
+//
+// The hook is armed at GLOBAL scope under a per-session array index
+// (`set-hook -g session-closed[<n>]`), not as a session-scoped hook. Measured on
+// tmux 3.5a: a session-scoped `session-closed` hook is delivered when a session
+// is ended by `kill-session` but is NOT reliably delivered when the session ends
+// because its shell exited (most `exit`/Ctrl-D endings never fired it), while the
+// global form fires for both and still stays silent on `kill-server`. Each armed
+// session gets its own indexed hook that only matches its own name, so unarmed
+// sessions (cmd chats, sessions warden did not spawn) write nothing, and the hook
+// removes itself after it fires. A user's own `session-closed` hook (index 0) is
+// never replaced.
+const SAFE_SESSION_RE = /^[A-Za-z0-9_-]+$/;
+// The marker path rides inside tmux's own quoting (single quotes inside double
+// quotes inside a hook string); refuse to arm for a path that could break out.
+const SAFE_MARKER_RE = /^[A-Za-z0-9_\-./ ~:+@]+$/;
+
+// Stable per-session array index (FNV-1a 32-bit, folded into tmux's int range and
+// kept well above 0 so it never lands on a user's own hook at index 0).
+export function closedHookIndex(session) {
+  let h = 0x811c9dc5;
+  for (const ch of String(session)) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return (h % 2000000000) + 100;
+}
+
+// The tmux argv that arms the closed-session hook for `session`.
+export function buildClosedHookArgs(session, marker) {
+  const idx = closedHookIndex(session);
+  const hook = `if-shell -F "#{==:#{hook_session_name},${session}}" "run-shell -b \\"printf '%s\\\\n' ${session} >> '${marker}'\\"; set-hook -gu session-closed[${idx}]"`;
+  return ['set-hook', '-g', `session-closed[${idx}]`, hook];
+}
+
+// Arm a freshly spawned LOCAL plain shell, and forget any earlier close of that
+// name. Entirely best-effort: neither step may fail the spawn.
+async function armClosedHook(chat, s, run, deps) {
+  if (!SAFE_SESSION_RE.test(s)) return;
+  // config.js is imported lazily: its paths are fixed from $HOME at first import,
+  // and most of this module's importers (CLI, tests) never spawn a local shell.
+  const cfgMod = await import('./config.js');
+  try {
+    await (deps.clearClosedSession ?? cfgMod.clearClosedSession)(s);
+  } catch (err) {
+    console.warn(`Failed to clear closed-session marker for ${s}:`, err instanceof Error ? err.message : String(err));
+  }
+  // A chat with its own cmd stays restorable when it ends (a crashing command is
+  // not a deliberate close). `chat.argv` (restore prompt / folder notice wrappers)
+  // is still a plain shell: only `cmd` decides.
+  if (chat.cmd) return;
+  if ((deps.isNativeLocal ?? isNativeLocal)()) return;
+  const marker = deps.closedSessionsPath ?? cfgMod.closedSessionsPath;
+  if (!SAFE_MARKER_RE.test(marker)) return;
+  try {
+    await fsp.mkdir(path.dirname(marker), { recursive: true });
+    const r = await run(chat, buildClosedHookArgs(s, marker));
+    if (!r.ok) console.warn(`Failed to arm closed-session hook for ${s}: ${(r.stderr || '').trim() || `exit ${r.code}`}`);
+  } catch (err) {
+    console.warn(`Failed to arm closed-session hook for ${s}:`, err instanceof Error ? err.message : String(err));
+  }
+}
+
 export async function spawn(chat, _cfg, deps = {}) {
   const s = sess(chat, _cfg);
   const cwd = chat.host === '(local)' ? toMsysPath(chat.cwd || '') : (chat.cwd || '');
@@ -362,6 +436,7 @@ export async function spawn(chat, _cfg, deps = {}) {
   const run = deps.runTmux ?? runTmux;
   const r = await run(chat, args);
   if (!r.ok) throw new Error((r.stderr || '').trim() || `spawn failed (exit ${r.code})`);
+  if (chat.host === '(local)' && !chat.container) await armClosedHook(chat, s, run, deps);
   return true;
 }
 
@@ -383,7 +458,15 @@ export async function kill(chat, cfg, deps = {}) {
     }, cfg);
     return;
   }
-  await (deps.runTmux ?? runTmux)(chat, ['kill-session', '-t', s]);
+  const run = deps.runTmux ?? runTmux;
+  // WARDEN-2305: warden's own endings are not deliberate closes. Disarm the
+  // closed-session hook BEFORE kill-session so "Stop" (which keeps the chat
+  // restorable) and the kill-then-spawn of a respawn never write a marker line.
+  // Harmless when no hook is armed or the session is absent.
+  if (chat.host === '(local)' && !chat.container && SAFE_SESSION_RE.test(s)) {
+    try { await run(chat, ['set-hook', '-gu', `session-closed[${closedHookIndex(s)}]`]); } catch { /* best-effort */ }
+  }
+  await run(chat, ['kill-session', '-t', s]);
 }
 
 // Attach argv (for the transport helpers).

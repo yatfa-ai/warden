@@ -338,9 +338,11 @@ describe('tmux kill() — kill-session argv + best-effort (WARDEN-386)', () => {
     const { fn, calls } = recordingRun();
     const killSession = neverRun();
     await kill({ host: '(local)', session: 's' }, {}, { runTmux: fn, isCompanionTransportEnabled: () => true, killSession });
-    assert.strictEqual(fn.mock.callCount(), 1);
+    // WARDEN-2305: a local kill first disarms the closed-session hook, then kills.
+    assert.strictEqual(fn.mock.callCount(), 2);
     assert.strictEqual(killSession.mock.callCount(), 0);
-    assert.deepStrictEqual(calls[0].args, ['kill-session', '-t', 's']);
+    assert.strictEqual(calls[0].args[0], 'set-hook');
+    assert.deepStrictEqual(calls[1].args, ['kill-session', '-t', 's']);
   });
 });
 

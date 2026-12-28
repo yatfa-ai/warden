@@ -428,9 +428,22 @@ describe('POST /api/respawn', () => {
     markAlive('sh');
     const r = await post('/api/respawn', { id: 'sh' });
     assert.deepEqual(r, { status: 200, body: { ok: true } });
-    assert.deepEqual(subcommands().filter((s) => s !== 'has-session'), ['kill-session', 'new-session']);
+    // set-hook is the WARDEN-2305 closed-shell hook plumbing (disarm before kill, arm after spawn) — covered by its own test below.
+    assert.deepEqual(subcommands().filter((s) => s !== 'has-session' && s !== 'set-hook'), ['kill-session', 'new-session']);
     assert.deepEqual(tmuxArgs('new-session'), ['new-session', '-d', '-s', 'sh', '-x', '120', '-y', '32']);
     assert.equal(isAlive('sh'), true);
+  });
+
+  it('WARDEN-2305: a plain-shell respawn disarms the closed-session hook BEFORE kill-session and re-arms it AFTER new-session; a cmd chat is disarmed but never armed', async () => {
+    chatsById.hk = tmuxChat('hk', { cmd: '', cwd: '' });
+    chatsById.hkc = tmuxChat('hkc', { cmd: claudeStub, cwd: '' });
+    markAlive('hk'); markAlive('hkc');
+    const verbs = () => calls().filter((a) => a[0] !== 'has-session').map((a) => a[0] + (a[1] === '-gu' ? ':disarm' : a[1] === '-g' ? ':arm' : ''));
+    assert.equal((await post('/api/respawn', { id: 'hk' })).status, 200);
+    assert.deepEqual(verbs(), ['set-hook:disarm', 'kill-session', 'new-session', 'set-hook:arm']);
+    fs.writeFileSync(logFile, '');
+    assert.equal((await post('/api/respawn', { id: 'hkc' })).status, 200);
+    assert.deepEqual(verbs(), ['set-hook:disarm', 'kill-session', 'new-session']);
   });
 
   it('WARDEN-2293: a cmd-less chat with a cwd and NO restoreCmd respawns into the folder-notice argv (cwd kept); a restoreCmd chat keeps the prompt argv', async () => {
@@ -866,7 +879,7 @@ describe('POST /api/resume', () => {
     markAlive('resume-liveid12');
     const r = await post('/api/resume', { id: 'liveid12-extra', cwd: '/p' });
     assert.equal(r.status, 200);
-    const order = subcommands().filter((s) => s !== 'has-session');
+    const order = subcommands().filter((s) => s !== 'has-session' && s !== 'set-hook');
     assert.deepEqual(order, ['kill-session', 'new-session']);
     assert.deepEqual(tmuxArgs('kill-session'), ['kill-session', '-t', 'resume-liveid12']);
     assert.equal(isAlive('resume-liveid12'), true);

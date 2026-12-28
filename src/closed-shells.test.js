@@ -1,0 +1,368 @@
+import { describe, it, before, beforeEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { pollUntil, sleep } from './testWait.js';
+
+// WARDEN-2305 (roadmap WARDEN-2231 "Closed is not dead"): a shell the user ends on
+// purpose (exit / Ctrl-D / kill-session) leaves the working list; a chat lost with
+// its tmux server stays restorable.
+//
+//   spawn (tmux.js)      arms a tmux session-closed hook on a local plain shell
+//   hook                 appends the session name to ~/.yatfa-warden/closed-sessions
+//   discovery (chats.js) drops a saved no-cmd entry that is dead AND named there
+//
+// HOME is frozen to a temp dir BEFORE the dynamic imports (config.js computes its
+// paths at load).
+
+const originalHome = process.env.HOME;
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'warden-closed-shells-'));
+process.env.HOME = path.join(tmpRoot, 'home');
+const wdir = path.join(process.env.HOME, '.yatfa-warden');
+fs.mkdirSync(wdir, { recursive: true });
+const catPath = path.join(wdir, 'chats.json');
+const markerPath = path.join(wdir, 'closed-sessions');
+
+const config = await import('./config.js');
+const { discoverHost, discoverAll } = await import('./chats.js');
+const tmuxMod = await import('./tmux.js');
+
+const LOCAL = '(local)';
+const seed = (entries) => fs.writeFileSync(catPath, JSON.stringify(entries, null, 2) + '\n');
+const readCatalog = () => JSON.parse(fs.readFileSync(catPath, 'utf8'));
+const mark = (...names) => fs.writeFileSync(markerPath, names.map((n) => `${n}\n`).join(''));
+const readMarker = () => (fs.existsSync(markerPath) ? fs.readFileSync(markerPath, 'utf8') : null);
+const entry = (session, extra = {}) => ({ kind: 'tmux', host: LOCAL, session, name: session, cmd: '', ...extra });
+
+after(() => {
+  if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  seed([]);
+  fs.rmSync(markerPath, { force: true });
+});
+
+describe('closed-session marker helpers (config.js)', () => {
+  it('tolerate a missing file: read is an empty set, clear and prune are no-ops that create nothing', async () => {
+    assert.deepEqual([...(await config.readClosedSessions())], []);
+    assert.equal(await config.clearClosedSession('a'), false);
+    assert.equal(await config.pruneClosedSessions(new Set(['a'])), false);
+    assert.equal(fs.existsSync(markerPath), false);
+  });
+
+  it('read parses one name per line, ignoring blanks and whitespace', async () => {
+    fs.writeFileSync(markerPath, 'a\n\n  b  \nc');
+    assert.deepEqual([...(await config.readClosedSessions())].sort(), ['a', 'b', 'c']);
+  });
+
+  it('clearClosedSession removes exactly one line and leaves the rest', async () => {
+    mark('a', 'b', 'c');
+    assert.equal(await config.clearClosedSession('b'), true);
+    assert.equal(readMarker(), 'a\nc\n');
+  });
+
+  it('clearClosedSession of an absent name is a no-op without a write', async () => {
+    mark('a');
+    const before = fs.statSync(markerPath).mtimeMs;
+    await sleep(10);
+    assert.equal(await config.clearClosedSession('zzz'), false);
+    assert.equal(fs.statSync(markerPath).mtimeMs, before);
+  });
+
+  it('pruneClosedSessions drops lines whose session has no catalog entry', async () => {
+    mark('keep', 'gone1', 'gone2');
+    assert.equal(await config.pruneClosedSessions(new Set(['keep'])), true);
+    assert.equal(readMarker(), 'keep\n');
+  });
+
+  it('concurrent clears are serialized: none is lost', async () => {
+    mark('a', 'b', 'c', 'd');
+    await Promise.all(['a', 'b', 'c'].map((n) => config.clearClosedSession(n)));
+    assert.equal(readMarker(), 'd\n');
+  });
+});
+
+describe('discoverHost drops a closed local shell (WARDEN-2305)', () => {
+  const deps = (alive, extra = {}) => ({
+    runLocalTmux: async () => ({ ok: true, stdout: '' }),
+    localAliveSessions: async () => ({ ok: true, alive: new Set(alive) }),
+    discover: async () => ({ ok: true, chats: [] }),
+    ...extra,
+  });
+
+  it('a dead no-cmd entry named in the marker leaves the catalog and the returned chats', async () => {
+    seed([entry('closed1'), entry('other')]);
+    mark('closed1');
+    const { chats } = await discoverHost(LOCAL, {}, deps(['other']));
+    assert.deepEqual(chats.map((c) => c.session), ['other']);
+    assert.deepEqual(readCatalog().map((e) => e.session), ['other']);
+    assert.equal(readMarker(), '', 'the dropped session\'s marker line is pruned with it');
+  });
+
+  it('the same dead entry NOT in the marker stays listed as stopped (lost with its server)', async () => {
+    seed([entry('lost1')]);
+    mark('someone-else');
+    const { chats } = await discoverHost(LOCAL, {}, deps([]));
+    assert.equal(chats.length, 1);
+    assert.equal(chats[0].session, 'lost1');
+    assert.equal(chats[0].active, false);
+    assert.deepEqual(readCatalog().map((e) => e.session), ['lost1']);
+  });
+
+  it('a dead entry WITH a cmd stays even when the marker names it', async () => {
+    seed([entry('crashed', { cmd: 'claude --resume X' })]);
+    mark('crashed');
+    const { chats } = await discoverHost(LOCAL, {}, deps([]));
+    assert.deepEqual(chats.map((c) => [c.session, c.active]), [['crashed', false]]);
+    assert.deepEqual(readCatalog().map((e) => e.session), ['crashed']);
+  });
+
+  it('a LIVE entry named in the marker is kept (a stale line never kills a running chat)', async () => {
+    seed([entry('live1')]);
+    mark('live1');
+    const { chats } = await discoverHost(LOCAL, {}, deps(['live1']));
+    assert.deepEqual(chats.map((c) => [c.session, c.active]), [['live1', true]]);
+    assert.deepEqual(readCatalog().map((e) => e.session), ['live1']);
+  });
+
+  it('a FAILED probe (ok:false) removes nothing', async () => {
+    seed([entry('closed1')]);
+    mark('closed1');
+    const { chats } = await discoverHost(LOCAL, {}, deps([], { localAliveSessions: async () => ({ ok: false, alive: new Set() }) }));
+    assert.deepEqual(chats.map((c) => c.session), ['closed1']);
+    assert.deepEqual(readCatalog().map((e) => e.session), ['closed1']);
+    assert.equal(readMarker(), 'closed1\n');
+  });
+
+  it('marker lines for sessions the catalog no longer holds are pruned on an answered probe', async () => {
+    seed([entry('kept')]);
+    mark('kept', 'orphan');
+    await discoverHost(LOCAL, {}, deps(['kept']));
+    assert.equal(readMarker(), 'kept\n');
+  });
+});
+
+describe('discoverAll drops a closed local shell (WARDEN-2305)', () => {
+  const deps = (alive, extra = {}) => ({
+    runLocalTmux: async () => ({ ok: true, stdout: '' }),
+    localAliveSessions: async () => ({ ok: true, alive: new Set(alive) }),
+    discover: async () => ({ ok: true, chats: [] }),
+    ...extra,
+  });
+
+  it('removes a closed no-cmd shell, keeps a dead cmd entry and an unmarked dead shell', async () => {
+    seed([entry('closed1'), entry('crashed', { cmd: 'claude' }), entry('lost1')]);
+    mark('closed1', 'crashed');
+    const { chats } = await discoverAll([], {}, {}, deps([]));
+    assert.deepEqual(chats.map((c) => c.session).sort(), ['crashed', 'lost1']);
+    assert.deepEqual(readCatalog().map((e) => e.session).sort(), ['crashed', 'lost1']);
+  });
+
+  it('a failed probe removes nothing', async () => {
+    seed([entry('closed1')]);
+    mark('closed1');
+    const { chats } = await discoverAll([], {}, {}, deps([], { localAliveSessions: async () => ({ ok: false, alive: new Set() }) }));
+    assert.deepEqual(chats.map((c) => c.session), ['closed1']);
+    assert.deepEqual(readCatalog().map((e) => e.session), ['closed1']);
+  });
+});
+
+describe('tmux.spawn arms the closed-session hook (argv, WARDEN-2305)', () => {
+  const recorder = (impl) => {
+    const calls = [];
+    const fn = async (chat, args) => {
+      calls.push(args);
+      return impl ? impl(args) : { ok: true, code: 0, stdout: '', stderr: '' };
+    };
+    return { fn, calls };
+  };
+  const base = { isCompanionTransportEnabled: () => false, isNativeLocal: () => false };
+  const hookCalls = (calls) => calls.filter((a) => a[0] === 'set-hook');
+
+  it('a local no-cmd chat issues set-hook for its own session AFTER new-session, pointing at the marker', async () => {
+    const { fn, calls } = recorder();
+    await tmuxMod.spawn({ host: LOCAL, session: 'sh-1', cwd: '', cmd: '' }, {}, { ...base, runTmux: fn });
+    assert.deepEqual(calls.map((a) => a[0]), ['new-session', 'set-hook']);
+    const [, g, target, hook] = calls[1];
+    assert.equal(g, '-g');
+    assert.equal(target, `session-closed[${tmuxMod.closedHookIndex('sh-1')}]`);
+    assert.match(hook, /#\{==:#\{hook_session_name\},sh-1\}/);
+    assert.ok(hook.includes(`>> '${markerPath}'`), hook);
+    assert.ok(hook.includes('printf'), hook);
+  });
+
+  it('a restore-prompt wrapper argv (cmd empty) still counts as a plain shell', async () => {
+    const { fn, calls } = recorder();
+    await tmuxMod.spawn({ host: LOCAL, session: 'sh-2', cwd: '', cmd: '', argv: ['sh', '-c', 'echo hi'] }, {}, { ...base, runTmux: fn });
+    assert.equal(hookCalls(calls).length, 1);
+  });
+
+  it('a chat with its own cmd issues no set-hook', async () => {
+    const { fn, calls } = recorder();
+    await tmuxMod.spawn({ host: LOCAL, session: 'c-1', cwd: '', cmd: 'claude --resume X' }, {}, { ...base, runTmux: fn });
+    assert.deepEqual(calls.map((a) => a[0]), ['new-session']);
+  });
+
+  it('an unsafe session name (dot, space, quote) issues no set-hook', async () => {
+    for (const session of ['a.b', 'a b', "a'b", 'a;b']) {
+      const { fn, calls } = recorder();
+      await tmuxMod.spawn({ host: LOCAL, session, cwd: '', cmd: '' }, {}, { ...base, runTmux: fn });
+      assert.equal(hookCalls(calls).length, 0, JSON.stringify(session));
+    }
+  });
+
+  it('a remote host and a containerised local chat issue no set-hook', async () => {
+    for (const chat of [{ host: 'user@h', session: 'r1', cwd: '', cmd: '' }, { host: LOCAL, container: 'c', session: 'r2', cwd: '', cmd: '' }]) {
+      const { fn, calls } = recorder();
+      await tmuxMod.spawn(chat, {}, { ...base, runTmux: fn });
+      assert.equal(hookCalls(calls).length, 0, chat.session);
+    }
+  });
+
+  it('native local Windows (no tmux) issues no set-hook', async () => {
+    const { fn, calls } = recorder();
+    await tmuxMod.spawn({ host: LOCAL, session: 'w1', cwd: '', cmd: '' }, {}, { ...base, isNativeLocal: () => true, runTmux: fn });
+    assert.deepEqual(calls.map((a) => a[0]), ['new-session']);
+  });
+
+  it('a marker path that could break tmux quoting arms nothing', async () => {
+    const { fn, calls } = recorder();
+    await tmuxMod.spawn({ host: LOCAL, session: 'q1', cwd: '', cmd: '' }, {}, { ...base, runTmux: fn, closedSessionsPath: "/tmp/it's/closed" });
+    assert.equal(hookCalls(calls).length, 0);
+  });
+
+  it('a failing set-hook (result or throw) does not reject the spawn', async () => {
+    const failing = recorder((args) => (args[0] === 'set-hook' ? { ok: false, code: 1, stdout: '', stderr: 'nope' } : { ok: true, code: 0, stdout: '', stderr: '' }));
+    assert.equal(await tmuxMod.spawn({ host: LOCAL, session: 'f1', cwd: '', cmd: '' }, {}, { ...base, runTmux: failing.fn }), true);
+    const throwing = recorder((args) => { if (args[0] === 'set-hook') throw new Error('boom'); return { ok: true, code: 0, stdout: '', stderr: '' }; });
+    assert.equal(await tmuxMod.spawn({ host: LOCAL, session: 'f2', cwd: '', cmd: '' }, {}, { ...base, runTmux: throwing.fn }), true);
+  });
+
+  it('a failed new-session still rejects and arms nothing', async () => {
+    const { fn, calls } = recorder(() => ({ ok: false, code: 1, stdout: '', stderr: 'dup' }));
+    await assert.rejects(() => tmuxMod.spawn({ host: LOCAL, session: 'd1', cwd: '', cmd: '' }, {}, { ...base, runTmux: fn }), /dup/);
+    assert.equal(hookCalls(calls).length, 0);
+  });
+
+  it('spawn forgets that session\'s earlier close (a restored chat never inherits it) — for cmd chats too', async () => {
+    mark('old', 'keepme');
+    const { fn } = recorder();
+    await tmuxMod.spawn({ host: LOCAL, session: 'old', cwd: '', cmd: '' }, {}, { ...base, runTmux: fn });
+    assert.equal(readMarker(), 'keepme\n');
+    mark('oldc');
+    await tmuxMod.spawn({ host: LOCAL, session: 'oldc', cwd: '', cmd: 'claude' }, {}, { ...base, runTmux: fn });
+    assert.equal(readMarker(), '');
+  });
+});
+
+describe('tmux.kill disarms the hook first (argv, WARDEN-2305)', () => {
+  it('a local kill issues set-hook -gu for the session BEFORE kill-session', async () => {
+    const calls = [];
+    const runTmux = async (_chat, args) => { calls.push(args); return { ok: true, code: 0, stdout: '', stderr: '' }; };
+    await tmuxMod.kill({ host: LOCAL, session: 'k-1' }, {}, { runTmux, isCompanionTransportEnabled: () => false });
+    assert.deepEqual(calls, [
+      ['set-hook', '-gu', `session-closed[${tmuxMod.closedHookIndex('k-1')}]`],
+      ['kill-session', '-t', 'k-1'],
+    ]);
+  });
+
+  it('a failing disarm does not stop the kill', async () => {
+    const calls = [];
+    const runTmux = async (_chat, args) => { calls.push(args[0]); if (args[0] === 'set-hook') throw new Error('x'); return { ok: true, code: 0, stdout: '', stderr: '' }; };
+    await tmuxMod.kill({ host: LOCAL, session: 'k-2' }, {}, { runTmux, isCompanionTransportEnabled: () => false });
+    assert.deepEqual(calls, ['set-hook', 'kill-session']);
+  });
+
+  it('a remote kill is the single kill-session it always was', async () => {
+    const calls = [];
+    const runTmux = async (_chat, args) => { calls.push(args); return { ok: true, code: 0, stdout: '', stderr: '' }; };
+    await tmuxMod.kill({ host: 'user@h', session: 'k-3' }, {}, { runTmux, isCompanionTransportEnabled: () => false });
+    assert.deepEqual(calls, [['kill-session', '-t', 'k-3']]);
+  });
+
+  it('closedHookIndex is stable, per-session and never 0', () => {
+    assert.equal(tmuxMod.closedHookIndex('abc'), tmuxMod.closedHookIndex('abc'));
+    assert.notEqual(tmuxMod.closedHookIndex('abc'), tmuxMod.closedHookIndex('abd'));
+    assert.ok(tmuxMod.closedHookIndex('') >= 100);
+  });
+});
+
+let hasTmux = true;
+try { if (spawnSync('tmux', ['-V']).status !== 0) hasTmux = false; } catch { hasTmux = false; }
+
+// Real tmux on a PRIVATE -S socket: the hook mechanism proven end to end.
+(hasTmux ? describe : describe.skip)('closed-session hook against a real tmux server (WARDEN-2305)', () => {
+  const sockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'warden-closed-sock-'));
+  const sock = path.join(sockDir, 'tmux.sock');
+  const env = { ...process.env };
+  delete env.TMUX; delete env.TMUX_PANE;
+  const tmux = (...args) => spawnSync('tmux', ['-S', sock, ...args], { encoding: 'utf8', env });
+  const runTmux = async (_chat, args) => {
+    const r = tmux(...args);
+    return { ok: r.status === 0, code: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  };
+  const deps = { runTmux, isCompanionTransportEnabled: () => false, isNativeLocal: () => false };
+  const chat = (session) => ({ host: LOCAL, session, cwd: '', cmd: '' });
+  const marker = () => (readMarker() || '').split('\n').filter(Boolean);
+
+  before(() => { tmux('new-session', '-d', '-s', 'keepalive'); });
+  after(() => {
+    tmux('kill-server');
+    fs.rmSync(sockDir, { recursive: true, force: true });
+  });
+
+  it('a shell ended with `exit` leaves its name in the marker; kill-session does too; an unarmed session and a cmd chat do not', async () => {
+    await tmuxMod.spawn(chat('rt-exit'), {}, deps);
+    await tmuxMod.spawn(chat('rt-ks'), {}, deps);
+    await tmuxMod.spawn({ ...chat('rt-cmd'), cmd: 'sleep 100' }, {}, deps);
+    tmux('new-session', '-d', '-s', 'rt-unarmed');
+    // The hook array is installed, one entry per armed session.
+    assert.match(tmux('show-hooks', '-g').stdout, /session-closed\[\d+\] if-shell -F "#\{==:#\{hook_session_name\},rt-exit\}"/);
+
+    tmux('send-keys', '-t', 'rt-exit', 'exit', 'Enter');
+    tmux('kill-session', '-t', 'rt-ks');
+    tmux('send-keys', '-t', 'rt-unarmed', 'exit', 'Enter');
+    tmux('kill-session', '-t', 'rt-cmd');
+    await pollUntil(() => marker().includes('rt-exit') && marker().includes('rt-ks'), { what: 'the marker names both armed sessions', timeout: 8000, interval: 50 });
+    await sleep(300);
+    assert.deepEqual(marker().sort(), ['rt-exit', 'rt-ks']);
+    // A fired hook removes itself.
+    assert.doesNotMatch(tmux('show-hooks', '-g').stdout, /hook_session_name\},rt-exit\}/);
+  });
+
+  it('warden\'s own kill (Stop / the kill half of a respawn) leaves no marker line', async () => {
+    fs.rmSync(markerPath, { force: true });
+    await tmuxMod.spawn(chat('rt-stop'), {}, deps);
+    await tmuxMod.kill(chat('rt-stop'), {}, deps);
+    await sleep(800);
+    assert.equal(tmux('has-session', '-t', 'rt-stop').status, 1);
+    assert.deepEqual(marker(), []);
+  });
+
+  it('a session lost with its tmux server (process killed) leaves nothing, and its saved entry stays restorable', async () => {
+    fs.rmSync(markerPath, { force: true });
+    seed([entry('rt-lost')]);
+    await tmuxMod.spawn(chat('rt-lost'), {}, deps);
+    // Server loss as a reboot or crash delivers it: the process dies without running
+    // any hook. (A polite `tmux kill-server` races its own teardown and can still
+    // deliver session-closed for sessions it is destroying, so it is not the
+    // simulation used here.)
+    const pid = Number(tmux('display-message', '-p', '#{pid}').stdout.trim());
+    assert.ok(pid > 1, 'found the tmux server pid');
+    process.kill(pid, 'SIGKILL');
+    await pollUntil(() => tmux('has-session', '-t', 'keepalive').status !== 0, { what: 'the killed server stops answering', timeout: 5000, interval: 25 });
+    await sleep(800);
+    assert.deepEqual(marker(), []);
+    const { chats } = await discoverHost(LOCAL, {}, {
+      runLocalTmux: async () => ({ ok: true, stdout: '' }),
+      localAliveSessions: async () => ({ ok: true, alive: new Set() }),
+      discover: async () => ({ ok: true, chats: [] }),
+    });
+    assert.deepEqual(chats.map((c) => [c.session, c.active]), [['rt-lost', false]]);
+    assert.deepEqual(readCatalog().map((e) => e.session), ['rt-lost']);
+  });
+});
