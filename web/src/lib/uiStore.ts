@@ -87,7 +87,7 @@ import {
 import { clampLayoutWidths } from '@/lib/layout';
 import { toggleGroupSelection } from '@/lib/selection';
 import { bumpReconnectToken as bumpReconnectTokenIn } from '@/lib/paneAttach';
-import type { PaneLayout, RestoreOnStartup, ObsUi, RecentlyClosedEntry, YatfaAgentFilterPref } from '@/lib/storage';
+import type { PaneLayout, RestoreOnStartup, ObsUi, RecentlyClosedEntry, YatfaAgentFilterPref, YatfaOpenWithPref } from '@/lib/storage';
 import type { TimestampFormat } from '@/lib/formatTimestamp';
 import type { HostLabels } from '@/lib/chatDisplay';
 import type { Theme, TerminalColorScheme } from '@/lib/theme';
@@ -413,6 +413,12 @@ export interface UiStoreState {
     readonly roles: readonly string[];
     readonly showStopped: boolean;
   }) => void;
+  /**
+   * Which way a click opens a yatfa agent that has both a Docker terminal and a
+   * Session pane (WARDEN-2313). Persisted; default 'terminal' mirrors DEFAULT_UI.
+   */
+  yatfaOpenWith: YatfaOpenWithPref;
+  setYatfaOpenWith: (v: YatfaOpenWithPref) => void;
   /**
    * The per-host expand/collapse state INSIDE Host grouping (WARDEN-237,
    * persisted in WARDEN-500) — the companion that made WARDEN-468's durable
@@ -1028,6 +1034,7 @@ export const STORE_PERSISTED_KEYS = [
   'healthGroupBy',
   'healthCollapsedHosts',
   'yatfaAgentFilter',
+  'yatfaOpenWith',
   'paneColRatios',
   'paneRowRatios',
   'sourceControlCollapsed',
@@ -1083,6 +1090,7 @@ export function selectPersistedStorePrefs(
     healthGroupBy: state.healthGroupBy,
     healthCollapsedHosts: state.healthCollapsedHosts,
     yatfaAgentFilter: state.yatfaAgentFilter,
+    yatfaOpenWith: state.yatfaOpenWith,
     paneColRatios: state.paneColRatios,
     paneRowRatios: state.paneRowRatios,
     sourceControlCollapsed: state.sourceControlCollapsed,
@@ -1188,6 +1196,7 @@ export type UiStoreSeed = Partial<
     | 'healthGroupBy'
     | 'healthCollapsedHosts'
     | 'yatfaAgentFilter'
+    | 'yatfaOpenWith'
     | 'paneColRatios'
     | 'paneRowRatios'
     | 'sourceControlCollapsed'
@@ -1400,6 +1409,11 @@ export function createUiStore(seed: UiStoreSeed = {}) {
     yatfaAgentFilter: seed.yatfaAgentFilter ?? persisted.yatfaAgentFilter ?? { projects: [], roles: [], showStopped: false },
     setYatfaAgentFilter: (f) =>
       set({ yatfaAgentFilter: { projects: [...f.projects], roles: [...f.roles], showStopped: f.showStopped } }),
+    // WARDEN-2313: the yatfa "Open with" choice, ??-only — the literal mirrors
+    // DEFAULT_UI (pinned by uiStore.test.mjs); loadUi's parseYatfaOpenWith
+    // already normalizes a persisted payload.
+    yatfaOpenWith: seed.yatfaOpenWith ?? persisted.yatfaOpenWith ?? 'terminal',
+    setYatfaOpenWith: (yatfaOpenWith) => set({ yatfaOpenWith: yatfaOpenWith === 'session' ? 'session' : 'terminal' }),
     // WARDEN-1433 (roadmap WARDEN-1204 slice 14): the pane-ratio pair, ??-only
     // — both literals mirror DEFAULT_UI (pinned against it by
     // uiStore.test.mjs), exactly as the App useStates they replaced seeded
@@ -2203,6 +2217,16 @@ export function useHealthGroupBy(): 'health' | 'host' | 'project' {
 /** The yatfa sidebar section's persisted filter (WARDEN-2307). */
 export function useYatfaAgentFilter(): YatfaAgentFilterPref {
   return useUiStore((s) => s.yatfaAgentFilter);
+}
+
+/** The yatfa "Open with" choice (WARDEN-2313). */
+export function useYatfaOpenWith(): YatfaOpenWithPref {
+  return useUiStore((s) => s.yatfaOpenWith);
+}
+
+/** The "Open with" setter (YatfaAgentsSection). Stable across renders. */
+export function useSetYatfaOpenWith(): UiStoreState['setYatfaOpenWith'] {
+  return useUiStore((s) => s.setYatfaOpenWith);
 }
 
 /** The yatfa filter setter (YatfaAgentsSection). Stable across renders. */

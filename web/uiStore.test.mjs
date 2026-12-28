@@ -87,7 +87,7 @@ const test = (name, fn) => {
 // override stays available for the empty-mode launch test below.
 const flushSnapshotToDisk = (store, { restoreOnStartup, startedEmpty = false } = {}) => {
   const s = store.getState();
-  // The store-owned half rides the PRODUCTION selector (the 36 STORE_PERSISTED_KEYS
+  // The store-owned half rides the PRODUCTION selector (the 37 STORE_PERSISTED_KEYS
   // facts, workspaces / activeWorkspaceId included since WARDEN-1526); the
   // `{...loadUi(), …}` open stands in for every DEFAULT_UI field the snapshot
   // always carried.
@@ -1556,6 +1556,42 @@ test('resetUiPrefs restores the default filter', () => {
   assert.deepEqual(store.getState().yatfaAgentFilter, DEFAULT_UI.yatfaAgentFilter);
 });
 
+// ─── the yatfa "Open with" choice (WARDEN-2313) ───
+console.log('\ncreateUiStore — yatfaOpenWith (WARDEN-2313) is a persisted store fact');
+test('yatfaOpenWith is in STORE_PERSISTED_KEYS and rides selectPersistedStorePrefs', () => {
+  reset();
+  assert.ok(STORE_PERSISTED_KEYS.includes('yatfaOpenWith'));
+  assert.ok('yatfaOpenWith' in selectPersistedStorePrefs(createUiStore().getState()));
+});
+test('the store initializer literal equals DEFAULT_UI\'s value (terminal)', () => {
+  reset();
+  assert.equal(createUiStore().getState().yatfaOpenWith, DEFAULT_UI.yatfaOpenWith);
+  assert.equal(createUiStore().getState().yatfaOpenWith, 'terminal');
+});
+test('a fresh store seeds the choice from the persisted payload; garbage seeds terminal', () => {
+  reset();
+  saveUi({ ...loadUi(), yatfaOpenWith: 'session' });
+  assert.equal(createUiStore().getState().yatfaOpenWith, 'session');
+  mem.set('warden:ui:v3', JSON.stringify({ activeTabs: ['x'], yatfaOpenWith: 'docker' }));
+  assert.equal(createUiStore().getState().yatfaOpenWith, 'terminal');
+});
+test('setYatfaOpenWith is written by the persistence hop; the next launch seeds from it', () => {
+  reset();
+  const store = createUiStore();
+  store.getState().setYatfaOpenWith('session');
+  assert.equal(store.getState().yatfaOpenWith, 'session');
+  flushSnapshotToDisk(store);
+  assert.equal(loadUi().yatfaOpenWith, 'session');
+  assert.equal(createUiStore().getState().yatfaOpenWith, 'session');
+});
+test('resetUiPrefs restores terminal', () => {
+  reset();
+  const store = createUiStore();
+  store.getState().setYatfaOpenWith('session');
+  store.getState().resetUiPrefs();
+  assert.equal(store.getState().yatfaOpenWith, 'terminal');
+});
+
 console.log('\nround trip: Fleet Health → store → App snapshot → the saveUi effect → loadUi');
 test('the pair survives a restart through the real chain', () => {
   reset();
@@ -2379,13 +2415,13 @@ test('the setter identity is stable across writes (safe in a React dep array)', 
   before(false);
   assert.equal(store.getState().setSourceControlCollapsed, before);
 });
-test("sourceControlCollapsed joins STORE_PERSISTED_KEYS (36 keys) and rides selectPersistedStorePrefs", () => {
+test("sourceControlCollapsed joins STORE_PERSISTED_KEYS (37 keys) and rides selectPersistedStorePrefs", () => {
   reset();
   assert.ok(STORE_PERSISTED_KEYS.includes('sourceControlCollapsed'));
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   const store = createUiStore({ sourceControlCollapsed: false });
   const picked = selectPersistedStorePrefs(store.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.equal(picked.sourceControlCollapsed, false);
 });
 
@@ -2483,14 +2519,14 @@ test('a clean install seeds paneHost as {}', () => {
   assert.deepEqual(createUiStore().getState().paneHost, {});
 });
 
-console.log('\ncreateUiStore — paneHost joins STORE_PERSISTED_KEYS (36) and rides the selector');
+console.log('\ncreateUiStore — paneHost joins STORE_PERSISTED_KEYS (37) and rides the selector');
 test('paneHost is a STORE_PERSISTED_KEYS member and selectPersistedStorePrefs carries it', () => {
   reset();
   assert.ok(STORE_PERSISTED_KEYS.includes('paneHost'));
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   const store = createUiStore({ paneHost: { a: 'h' } });
   const picked = selectPersistedStorePrefs(store.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.deepEqual(picked.paneHost, { a: 'h' });
 });
 
@@ -2543,10 +2579,10 @@ test('setWatchedChats replaces the set and keeps a stable identity', () => {
 test('watchedChats is a STORE_PERSISTED_KEYS member and selectPersistedStorePrefs carries it', () => {
   reset();
   assert.ok(STORE_PERSISTED_KEYS.includes('watchedChats'));
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   const store = createUiStore({ watchedChats: ['w'] });
   const picked = selectPersistedStorePrefs(store.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.deepEqual(picked.watchedChats, ['w']);
 });
 test('a watched set survives a restart through the production hop; [] persists as []', () => {
@@ -2615,12 +2651,12 @@ test('toggleSidebarCollapsed / toggleObserverCollapsed flip atomically; twice ->
   assert.equal(store.getState().observerCollapsed, false);
   assert.equal(store.getState().toggleSidebarCollapsed, toggleSidebarCollapsed, 'stable identity');
 });
-test('the three flags join STORE_PERSISTED_KEYS (36) and ride selectPersistedStorePrefs', () => {
+test('the three flags join STORE_PERSISTED_KEYS (37) and ride selectPersistedStorePrefs', () => {
   reset();
   for (const k of COLLAPSE_KEYS) assert.ok(STORE_PERSISTED_KEYS.includes(k), k);
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   const picked = selectPersistedStorePrefs(createUiStore().getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
 });
 test('each flag round-trips store -> snapshot -> saveUi -> loadUi -> a fresh store', () => {
   reset();
@@ -2702,12 +2738,12 @@ test('setters write one width each, with stable identity', () => {
   assert.equal(store.getState().setSidebarWidth, setSidebarWidth);
   assert.equal(store.getState().setObserverWidth, setObserverWidth);
 });
-test('both widths join STORE_PERSISTED_KEYS (36) and ride selectPersistedStorePrefs', () => {
+test('both widths join STORE_PERSISTED_KEYS (37) and ride selectPersistedStorePrefs', () => {
   reset();
   for (const k of WIDTH_KEYS) assert.ok(STORE_PERSISTED_KEYS.includes(k), k);
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   const picked = selectPersistedStorePrefs(createUiStore({ sidebarWidth: 233, observerWidth: 411 }).getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.equal(picked.sidebarWidth, 233);
   assert.equal(picked.observerWidth, 411);
 });
@@ -2854,14 +2890,14 @@ test('reclampPanelWidths has a stable identity across calls', () => {
 console.log('\ncreateUiStore — workspaces + activeWorkspaceId (slice 23)');
 const ws = (id, openPanes = [], focused = null, name = id) => ({ id, name, openPanes, focused, recentlyClosed: [] });
 const seeded = (workspaces, activeWorkspaceId = workspaces[0].id) => createUiStore({ workspaces, activeWorkspaceId });
-test('workspaces + activeWorkspaceId join STORE_PERSISTED_KEYS (36) and ride selectPersistedStorePrefs', () => {
+test('workspaces + activeWorkspaceId join STORE_PERSISTED_KEYS (37) and ride selectPersistedStorePrefs', () => {
   reset();
   assert.ok(STORE_PERSISTED_KEYS.includes('workspaces'));
   assert.ok(STORE_PERSISTED_KEYS.includes('activeWorkspaceId'));
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   const s = seeded([ws('a'), ws('b')], 'b');
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.equal(picked.workspaces, s.getState().workspaces);
   assert.equal(picked.activeWorkspaceId, 'b');
 });
@@ -3157,13 +3193,13 @@ test('maximized starts null; setMaximized takes value and functional forms and i
   s.getState().setMaximized('p1');
   assert.equal(s.getState(), same);
 });
-test('maximized is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; the selector never carries it', () => {
+test('maximized is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; the selector never carries it', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('maximized'));
   const s = maxSeeded();
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('maximized' in picked));
   assert.equal(createUiStore().getState().maximized, null, 'never seeded');
 });
@@ -3285,14 +3321,14 @@ test('clearPaneActivity removes the id; a no-op (identical state object) when ab
   s.getState().clearPaneActivity('nope');
   assert.equal(s.getState(), before);
 });
-test('newActivity is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; never seeded', () => {
+test('newActivity is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; never seeded', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('newActivity'));
   const s = seeded([ws('a', ['p1', 'p2'], 'p1')]);
   s.getState().markPaneActivity('p2');
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('newActivity' in picked));
   assert.equal(createUiStore().getState().newActivity.size, 0, 'never seeded');
 });
@@ -3368,15 +3404,15 @@ test('the scheduled expiry fires after RECENTLY_SAVED_TTL_MS (30 s) and removes 
     assert.equal(s.getState().recentlySavedIds.size, 0);
   });
 });
-test('recentlySavedIds is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; never seeded; absent from the loadUi round trip', () => {
+test('recentlySavedIds is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('recentlySavedIds'));
   withCapturedTimers(() => {
     const s = createUiStore();
     s.getState().markRecentlySaved('c1');
     const picked = selectPersistedStorePrefs(s.getState());
-    assert.equal(Object.keys(picked).length, 36);
+    assert.equal(Object.keys(picked).length, 37);
     assert.ok(!('recentlySavedIds' in picked));
     saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
     assert.ok(!('recentlySavedIds' in loadUi()));
@@ -3420,14 +3456,14 @@ test('bump for a not-open pane is harmless: the entry waits unused, nothing else
   assert.equal(s.getState().maximized, before.maximized);
   assert.equal(s.getState().reconnectTokens['some-other-id'], undefined, 'never-bumped pane reads undefined');
 });
-test('reconnectTokens is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; never seeded; absent from the loadUi round trip', () => {
+test('reconnectTokens is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('reconnectTokens'));
   const s = createUiStore();
   s.getState().bumpReconnectToken('p1');
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('reconnectTokens' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
   assert.ok(!('reconnectTokens' in loadUi()));
@@ -3459,14 +3495,14 @@ test('two successive sets of equal-valued objects yield two DISTINCT references'
   assert.notEqual(a, b);
   assert.deepEqual(a, b);
 });
-test('externalSearchQuery is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; never seeded; absent from the loadUi round trip', () => {
+test('externalSearchQuery is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('externalSearchQuery'));
   const s = createUiStore();
   s.getState().setExternalSearchQuery({ paneId: 'p1', query: 'q' });
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('externalSearchQuery' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
   assert.ok(!('externalSearchQuery' in loadUi()));
@@ -3501,8 +3537,8 @@ test('consume when already null is a no-op', () => {
   assert.equal(s.getState().externalSearchQuery, null);
   assert.equal(s.getState(), before, 'state object untouched');
 });
-test('consumeExternalSearchQuery is an action, not persisted: STORE_PERSISTED_KEYS stays 36 and excludes it', () => {
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+test('consumeExternalSearchQuery is an action, not persisted: STORE_PERSISTED_KEYS stays 37 and excludes it', () => {
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('consumeExternalSearchQuery'));
 });
 test('source shape: PaneTile consumes inside the external-search effect; PaneGrid passes the object, not .query', () => {
@@ -3532,14 +3568,14 @@ test('setGlobalSearchOpen stores the value (open then close)', () => {
   s.getState().setGlobalSearchOpen(false);
   assert.equal(s.getState().globalSearchOpen, false);
 });
-test('globalSearchOpen is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; never seeded; absent from the loadUi round trip', () => {
+test('globalSearchOpen is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('globalSearchOpen'));
   const s = createUiStore();
   s.getState().setGlobalSearchOpen(true);
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('globalSearchOpen' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
   assert.ok(!('globalSearchOpen' in loadUi()));
@@ -3560,14 +3596,14 @@ test('setSettingsOpen stores the value (open then close)', () => {
   s.getState().setSettingsOpen(false);
   assert.equal(s.getState().settingsOpen, false);
 });
-test('settingsOpen is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; never seeded; absent from the loadUi round trip', () => {
+test('settingsOpen is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('settingsOpen'));
   const s = createUiStore();
   s.getState().setSettingsOpen(true);
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('settingsOpen' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
   assert.ok(!('settingsOpen' in loadUi()));
@@ -3617,16 +3653,16 @@ test('factory isolation — two stores do not share the sidebar session facts, a
   assert.equal(uiStore.getState().sidebarHost, beforeHost, 'a test store\'s write must never leak into the app store');
   assert.equal(uiStore.getState().sidebarQuery, beforeQuery, 'a test store\'s write must never leak into the app store');
 });
-test('sidebarHost/sidebarQuery are NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes both; never seeded; absent from the loadUi round trip', () => {
+test('sidebarHost/sidebarQuery are NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes both; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('sidebarHost'));
   assert.ok(!STORE_PERSISTED_KEYS.includes('sidebarQuery'));
   const s = createUiStore();
   s.getState().setSidebarHost('build-01');
   s.getState().setSidebarQuery('deploy');
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('sidebarHost' in picked));
   assert.ok(!('sidebarQuery' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
@@ -3687,14 +3723,14 @@ test('factory isolation — a test store\'s sidebarCollectionId never leaks into
   assert.equal(b.getState().sidebarCollectionId, null);
   assert.equal(uiStore.getState().sidebarCollectionId, before, 'a test store\'s write must never leak into the app store');
 });
-test('sidebarCollectionId is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; never seeded; absent from the loadUi round trip', () => {
+test('sidebarCollectionId is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('sidebarCollectionId'));
   const s = createUiStore();
   s.getState().setSidebarCollectionId('col-1');
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('sidebarCollectionId' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
   assert.ok(!('sidebarCollectionId' in loadUi()));
@@ -3763,16 +3799,16 @@ test('factory isolation — two stores do not share the feed limits, and the sin
   assert.equal(uiStore.getState().observerActivityLimit, beforeA, 'a test store\'s write must never leak into the app store');
   assert.equal(uiStore.getState().observerDirectiveLimit, beforeD, 'a test store\'s write must never leak into the app store');
 });
-test('feed limits are NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes both; never seeded; absent from the loadUi round trip', () => {
+test('feed limits are NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes both; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('observerActivityLimit'));
   assert.ok(!STORE_PERSISTED_KEYS.includes('observerDirectiveLimit'));
   const s = createUiStore();
   s.getState().setObserverActivityLimit(500);
   s.getState().setObserverDirectiveLimit(1000);
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('observerActivityLimit' in picked));
   assert.ok(!('observerDirectiveLimit' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
@@ -3830,16 +3866,16 @@ test('factory isolation — two stores do not share the Fleet Health facts, and 
   assert.equal(uiStore.getState().fleetPanelOpen, before, 'a test store\'s write must never leak into the app store');
   assert.equal(uiStore.getState().healthClosedExpanded, false);
 });
-test('Fleet Health facts are NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes them; never seeded; absent from the loadUi round trip', () => {
+test('Fleet Health facts are NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes them; never seeded; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('healthClosedExpanded'));
   assert.ok(!STORE_PERSISTED_KEYS.includes('fleetPanelOpen'));
   const s = createUiStore();
   s.getState().setHealthClosedExpanded(true);
   s.getState().toggleFleetPanel('activity');
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('healthClosedExpanded' in picked));
   assert.ok(!('fleetPanelOpen' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
@@ -4287,14 +4323,14 @@ test('setResolvedThemeId changes the selector under auto but not under a forced 
   assert.equal(selectTerminalThemeId(s.getState()), 'github-dark', 'forced scheme ignores the flip');
   assert.equal(s.getState().resolvedThemeId, 'github-light', 'the fact itself still moved');
 });
-test('resolvedThemeId is NOT persisted: STORE_PERSISTED_KEYS stays 36 and excludes it; never seeded from disk or a previous store; absent from the loadUi round trip', () => {
+test('resolvedThemeId is NOT persisted: STORE_PERSISTED_KEYS stays 37 and excludes it; never seeded from disk or a previous store; absent from the loadUi round trip', () => {
   reset();
-  assert.equal(STORE_PERSISTED_KEYS.length, 36);
+  assert.equal(STORE_PERSISTED_KEYS.length, 37);
   assert.ok(!STORE_PERSISTED_KEYS.includes('resolvedThemeId'));
   const s = createUiStore({ theme: 'system' });
   s.getState().setResolvedThemeId('dracula');
   const picked = selectPersistedStorePrefs(s.getState());
-  assert.equal(Object.keys(picked).length, 36);
+  assert.equal(Object.keys(picked).length, 37);
   assert.ok(!('resolvedThemeId' in picked));
   saveUi(persistUiState({ ...DEFAULT_UI, ...picked }));
   assert.ok(!('resolvedThemeId' in loadUi()));

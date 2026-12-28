@@ -3,7 +3,9 @@
 // GET /api/yatfa/agents/stream. A row is INERT unless its agent is also a Docker
 // chat Warden already discovered (matched on container_name, WARDEN-2278): then
 // the SAME row is a button that opens that terminal; a RUNNING agent with no
-// Docker match is a button that opens its Session pane (WARDEN-2286). Everything here sits behind the
+// Docker match is a button that opens its Session pane (WARDEN-2286). An agent
+// with BOTH opens the way the person chose with the "Open with" control
+// (WARDEN-2313, persisted): Terminal by default. Everything here sits behind the
 // `yatfaAgents` Experimental switch (ChatSidebar mounts it only while on).
 //
 // `YatfaAgentsView` is the pure render (state in, markup out); `YatfaAgentsSection`
@@ -23,7 +25,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { useYatfaAgents } from '@/lib/useYatfaAgents';
-import { useSetYatfaAgentFilter, useYatfaAgentFilter } from '@/lib/uiStore';
+import { useSetYatfaAgentFilter, useSetYatfaOpenWith, useYatfaAgentFilter, useYatfaOpenWith } from '@/lib/uiStore';
 import {
   ACCESS_ENDED_LINE,
   DEFAULT_YATFA_AGENT_FILTER,
@@ -33,12 +35,13 @@ import {
   isYatfaFilterActive,
   matchYatfaAgentToChat,
   pruneYatfaFilter,
+  resolveYatfaOpen,
   yatfaFilterOptions,
   type MatchableChat,
   type YatfaAgentFilter,
   type YatfaAgentsState,
+  type YatfaOpenWith,
 } from '@/lib/yatfaAgents';
-import { yatfaSessionPaneId } from '@/lib/yatfaSessionPane';
 
 export interface YatfaAgentsViewProps {
   state: YatfaAgentsState;
@@ -53,6 +56,9 @@ export interface YatfaAgentsViewProps {
   /** What the section lists (default: running agents only, every project and type). */
   filter?: YatfaAgentFilter;
   onFilterChange?: (filter: YatfaAgentFilter) => void;
+  /** Which way a click opens an agent that has both a Docker terminal and a Session pane (default: terminal). */
+  openWith?: YatfaOpenWith;
+  onOpenWithChange?: (openWith: YatfaOpenWith) => void;
 }
 
 const toggle = (list: readonly string[], id: string): string[] =>
@@ -93,6 +99,35 @@ function FilterPicker({ label, testId, options, selected, onChange }: {
   );
 }
 
+const OPEN_WITH_OPTIONS: readonly { value: YatfaOpenWith; label: string }[] = [
+  { value: 'terminal', label: 'Terminal' },
+  { value: 'session', label: 'Session' },
+];
+
+/** The two-option "Open with: Terminal | Session" control; the active option is aria-pressed. */
+function OpenWithControl({ value, onChange }: { value: YatfaOpenWith; onChange: (v: YatfaOpenWith) => void }) {
+  return (
+    <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground" data-testid="yatfa-open-with">
+      <span>Open with</span>
+      <div className="flex gap-0.5" role="group" aria-label="Open with">
+        {OPEN_WITH_OPTIONS.map((o) => (
+          <Button
+            key={o.value}
+            type="button"
+            variant={value === o.value ? 'secondary' : 'ghost'}
+            size="xs"
+            aria-pressed={value === o.value}
+            data-testid={`yatfa-open-with-${o.value}`}
+            onClick={() => onChange(o.value)}
+          >
+            {o.label}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** Does the section have anything to say? An account with no agent at all renders nothing; one with only stopped agents still does (the filter must stay reachable). */
 function yatfaSectionVisible(state: YatfaAgentsState): boolean {
   return isAccessEnded(state) || state.projects.some((p) => p.agents.length > 0);
@@ -105,6 +140,8 @@ export function YatfaAgentsView({
   onOpenChat,
   filter: savedFilter = DEFAULT_YATFA_AGENT_FILTER,
   onFilterChange = () => {},
+  openWith = 'terminal',
+  onOpenWithChange = () => {},
 }: YatfaAgentsViewProps) {
   if (!yatfaSectionVisible(state)) return null;
   const accessEnded = isAccessEnded(state);
@@ -118,6 +155,10 @@ export function YatfaAgentsView({
   const count = (gs: readonly { agents: readonly unknown[] }[]) => gs.reduce((n, g) => n + g.agents.length, 0);
   const shown = count(groups);
   const total = count(allGroups);
+  // The choice only means something when a listed, running agent has both ways to open.
+  const hasChoice =
+    onOpenChat !== undefined &&
+    groups.some((g) => g.agents.some((a) => a.running && matchYatfaAgentToChat(a, chats) !== null));
   const narrowed = filter.projects.length > 0 || filter.roles.length > 0;
 
   return (
@@ -166,6 +207,7 @@ export function YatfaAgentsView({
                 onChange={(roles) => onFilterChange({ ...filter, roles })}
               />
             </div>
+            {hasChoice && <OpenWithControl value={openWith} onChange={onOpenWithChange} />}
           </div>
           {shown === 0 && !narrowed && !filter.showStopped && (
             <p className="px-1.5 pb-1 text-[11.5px] text-muted-foreground" data-testid="yatfa-no-running">
@@ -207,29 +249,16 @@ export function YatfaAgentsView({
                   </>
                 );
                 const cls = 'flex min-w-0 items-center gap-[7px] rounded-[7px] px-1.5 py-1 text-[11.5px] text-foreground';
-                const sessionPaneId = !chat && a.running && onOpenChat ? yatfaSessionPaneId(a.id) : null;
-                if (chat && onOpenChat) {
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      title="Open its terminal"
-                      className={`${cls} w-full cursor-pointer text-left hover:bg-accent`}
-                      data-testid={`yatfa-agent-${a.id}`}
-                      onClick={() => onOpenChat(chat.key || chat.id)}
-                    >
-                      {body}
-                    </button>
-                  );
-                }
-                return sessionPaneId && onOpenChat ? (
+                const target = onOpenChat ? resolveYatfaOpen(a, chat, openWith) : null;
+                return target && onOpenChat ? (
                   <button
                     key={a.id}
                     type="button"
-                    title="Open its session"
+                    title={target.kind === 'terminal' ? 'Open its terminal' : 'Open its session'}
                     className={`${cls} w-full cursor-pointer text-left hover:bg-accent`}
                     data-testid={`yatfa-agent-${a.id}`}
-                    onClick={() => onOpenChat(sessionPaneId)}
+                    data-open-target={target.kind}
+                    onClick={() => onOpenChat(target.id)}
                   >
                     {body}
                   </button>
@@ -252,6 +281,8 @@ export function YatfaAgentsSection({ chats, onOpenChat }: Pick<YatfaAgentsViewPr
   // Persisted in the uiStore (WARDEN-2307): the choice survives a restart.
   const filter = useYatfaAgentFilter();
   const setFilter = useSetYatfaAgentFilter();
+  const openWith = useYatfaOpenWith();
+  const setOpenWith = useSetYatfaOpenWith();
   return (
     <YatfaAgentsView
       state={state}
@@ -260,6 +291,8 @@ export function YatfaAgentsSection({ chats, onOpenChat }: Pick<YatfaAgentsViewPr
       onOpenChat={onOpenChat}
       filter={filter}
       onFilterChange={setFilter}
+      openWith={openWith}
+      onOpenWithChange={setOpenWith}
     />
   );
 }

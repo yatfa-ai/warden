@@ -598,6 +598,35 @@ test('yatfaAgentFilter is a pref the UI reset restores (not workspace/layout)', 
   assert.deepEqual(resetUiPrefsPreservingWorkspace(live).yatfaAgentFilter, { projects: [], roles: [], showStopped: false });
 });
 
+console.log('\nyatfaOpenWith (yatfa "Open with" Terminal|Session choice) round-trips through loadUi/saveUi — WARDEN-2313');
+test('defaults to terminal when nothing is stored', () => {
+  reset();
+  assert.equal(loadUi().yatfaOpenWith, 'terminal');
+  assert.equal(DEFAULT_UI.yatfaOpenWith, 'terminal');
+});
+test('a saved choice round-trips', () => {
+  reset();
+  saveUi({ ...loadUi(), yatfaOpenWith: 'session' });
+  assert.equal(loadUi().yatfaOpenWith, 'session');
+  saveUi({ ...loadUi(), yatfaOpenWith: 'terminal' });
+  assert.equal(loadUi().yatfaOpenWith, 'terminal');
+});
+test('garbage sanitizes to terminal without blanking the other prefs', () => {
+  for (const bad of ['docker', 'SESSION', null, 7, true, ['session'], { v: 'session' }]) {
+    reset();
+    mem.set('warden:ui:v3', JSON.stringify({ activeTabs: ['x'], healthGroupBy: 'host', yatfaOpenWith: bad }));
+    assert.equal(loadUi().yatfaOpenWith, 'terminal', JSON.stringify(bad));
+    assert.equal(loadUi().healthGroupBy, 'host', 'a corrupt choice must not blank other prefs');
+  }
+});
+test('yatfaOpenWith is a pref the UI reset restores (not workspace/layout)', () => {
+  reset();
+  assert.ok(PERSISTED_PREF_KEYS.includes('yatfaOpenWith'));
+  assert.equal(resetUiPrefDefaults().yatfaOpenWith, 'terminal');
+  const live = { ...loadUi(), yatfaOpenWith: 'session' };
+  assert.equal(resetUiPrefsPreservingWorkspace(live).yatfaOpenWith, 'terminal');
+});
+
 console.log('\nhealthCollapsedHosts (Health dashboard per-host collapse state inside Host grouping) round-trips through loadUi/saveUi — WARDEN-500');
 // WARDEN-500: the per-host expand/collapse state inside Health's Host grouping
 // (WARDEN-237) silently reset to {} on every Warden restart because it was a
