@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import express from 'express';
+import { pollUntil } from './testWait.js';
 
 // WARDEN-2272 — a temporary (unnamed) shell that records @warden_restore_cmd is
 // promoted to a saved chat by stampCatalogRestoreCmd, so the dead-temp GC and
@@ -169,7 +170,6 @@ describe('POST /api/respawn-stopped restores a promoted temporary shell (real tm
     const body = await res.json();
     assert.equal(res.status, 200);
     assert.deepEqual(body.restored, [`${LOCAL}:${session}`]);
-    assert.equal(tm('display-message', '-p', '-t', session, '#{pane_current_path}').trim(), fs.realpathSync('/tmp'));
     let pane = '';
     for (let i = 0; i < 40; i++) {
       pane = tm('capture-pane', '-p', '-t', session);
@@ -177,5 +177,14 @@ describe('POST /api/respawn-stopped restores a promoted temporary shell (real tm
       await new Promise((r) => setTimeout(r, 100));
     }
     assert.match(pane, /echo restored\s+Run it\? \[y\/N\]/);
+    // tmux reports the pane's cwd from /proc of the pane process: read right
+    // after the respawn it can still be the server's own cwd (the child has not
+    // chdir'd yet — the WARDEN-2308 CI flake). The prompt above only prints once
+    // the pane's shell runs in its folder, so assert the path after it, polled.
+    const want = fs.realpathSync('/tmp');
+    await pollUntil(
+      () => { const p = tm('display-message', '-p', '-t', session, '#{pane_current_path}').trim(); return p === want ? p : ''; },
+      { what: `pane_current_path to be ${want}`, timeout: 5000, interval: 50 },
+    );
   });
 });
