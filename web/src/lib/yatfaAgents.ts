@@ -232,3 +232,73 @@ export function matchYatfaAgentToChat<C extends MatchableChat>(
   const narrowed = candidates.filter((c) => typeof c.host === 'string' && c.host.toLowerCase() === want);
   return narrowed.length === 1 ? narrowed[0] : null;
 }
+
+/** The fixed id the trailing "Other" (no project) group is picked by in a project filter. */
+export const OTHER_PROJECT_FILTER_ID = '__other__';
+
+/**
+ * The sidebar section's filter (WARDEN-2303). An empty `projects` or `roles` list
+ * means "all"; the three selections combine with AND. `showStopped: false` is the
+ * default — only running agents are listed.
+ */
+export interface YatfaAgentFilter {
+  readonly projects: readonly string[];
+  readonly roles: readonly string[];
+  readonly showStopped: boolean;
+}
+
+export const DEFAULT_YATFA_AGENT_FILTER: YatfaAgentFilter = Object.freeze({
+  projects: Object.freeze([] as string[]),
+  roles: Object.freeze([] as string[]),
+  showStopped: false,
+});
+
+export interface YatfaFilterOptions {
+  readonly projects: readonly { readonly id: string; readonly name: string; readonly count: number }[];
+  readonly roles: readonly { readonly role: string; readonly count: number }[];
+}
+
+/** The id a group is selected by: its project id, or the "Other" sentinel. */
+const groupFilterId = (g: YatfaProjectGroup): string => g.id ?? OTHER_PROJECT_FILTER_ID;
+
+/**
+ * What the pickers offer, built from ALL agents (running or not, selected or not)
+ * so choosing a project never makes the other choices disappear. Projects keep the
+ * grouping order; roles are A→Z. An agent with no role contributes to no role.
+ */
+export function yatfaFilterOptions(groups: readonly YatfaProjectGroup[]): YatfaFilterOptions {
+  const roles = new Map<string, number>();
+  for (const g of groups) for (const a of g.agents) if (a.role !== null) roles.set(a.role, (roles.get(a.role) ?? 0) + 1);
+  return {
+    projects: groups.map((g) => ({ id: groupFilterId(g), name: g.name, count: g.agents.length })),
+    roles: [...roles.entries()].map(([role, count]) => ({ role, count })).sort((a, b) => cmp(a.role, b.role)),
+  };
+}
+
+/** Is anything non-default selected? */
+export function isYatfaFilterActive(filter: YatfaAgentFilter): boolean {
+  return filter.projects.length > 0 || filter.roles.length > 0 || filter.showStopped;
+}
+
+/**
+ * The groups the filter lets through: only matching agents, and a group left empty
+ * is dropped. A selected project/type that no longer exists in the options is
+ * ignored (a vanished project must not silently empty the list), and an agent with
+ * no role matches only while no (existing) type is selected. Never mutates input.
+ */
+export function filterYatfaGroups(groups: readonly YatfaProjectGroup[], filter: YatfaAgentFilter): YatfaProjectGroup[] {
+  const options = yatfaFilterOptions(groups);
+  const knownProjects = new Set(options.projects.map((p) => p.id));
+  const knownRoles = new Set(options.roles.map((r) => r.role));
+  const projects = new Set(filter.projects.filter((id) => knownProjects.has(id)));
+  const roles = new Set(filter.roles.filter((r) => knownRoles.has(r)));
+  const out: YatfaProjectGroup[] = [];
+  for (const g of groups) {
+    if (projects.size > 0 && !projects.has(groupFilterId(g))) continue;
+    const agents = g.agents.filter(
+      (a) => (filter.showStopped || a.running) && (roles.size === 0 || (a.role !== null && roles.has(a.role))),
+    );
+    if (agents.length > 0) out.push({ ...g, agents });
+  }
+  return out;
+}
