@@ -1,0 +1,87 @@
+# Retry the release build of a platform that could not get a runner.
+#
+# Why: the macOS arm64 runner pool is short of capacity. The macOS build job sits
+# in the queue for 15 minutes, GitHub cancels it ("The job was not acquired by
+# Runner of type hosted"), and the release goes out without a .dmg.
+# release.yml already publishes the platforms that did build and then fails its
+# last step naming the missing ones; the documented recovery is "Re-run failed
+# jobs" on that run. This workflow does that by itself, every 4 hours.
+#
+# What it does (and only this):
+#   * looks at the NEWEST release run, nothing older (re-running an older tag
+#     would overwrite the auto-update metadata with an older version);
+#   * does nothing when that run is still going, or succeeded;
+#   * retries only when the bump succeeded AND a build job was CANCELLED, which
+#     is what an unacquired runner looks like. A build that really FAILED is
+#     left alone, a human should read that one;
+#   * gives up after MAX_ATTEMPTS attempts of the same run and says so.
+# A re-run rebuilds only the failed platform, re-uploads with --clobber and does
+# NOT bump the version again (see the header of release.yml).
+#
+# Put this file at .github/workflows/release-retry.yml on the default branch.
+# It needs no secrets: the built-in token with `actions: write` is enough.
+name: Release retry
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"   # every 4 hours; minute 17 to stay off the busy :00 slot
+  workflow_dispatch:         # same logic on demand from the Actions UI
+
+permissions:
+  actions: write             # re-run a workflow run
+  contents: read
+
+concurrency:
+  group: release-retry
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run the newest release run if a platform build was never started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MAX_ATTEMPTS: "6"          # about a day of 4-hourly tries
+          DRY_RUN: ${{ vars.RELEASE_RETRY_DRY_RUN || '' }}
+        run: |
+          set -euo pipefail
+
+          read -r id status conclusion attempt < <(
+            gh run list -R "$REPO" --workflow release.yml --limit 1 \
+              --json databaseId,status,conclusion,attempt \
+              --jq '.[0] | "\(.databaseId) \(.status) \(.conclusion // "none") \(.attempt // 1)"'
+          )
+          echo "newest release run: $id status=$status conclusion=$conclusion attempt=$attempt"
+
+          if [ "$status" != "completed" ]; then
+            echo "still running or queued, nothing to do"; exit 0
+          fi
+          if [ "$conclusion" = "success" ]; then
+            echo "all platforms built, nothing to do"; exit 0
+          fi
+
+          jobs_json=$(gh run view "$id" -R "$REPO" --json jobs)
+          bump=$(jq -r '[.jobs[] | select(.name == "Bump version")][0].conclusion // "none"' <<<"$jobs_json")
+          cancelled=$(jq -r '[.jobs[] | select((.name | startswith("Build executables")) and .conclusion == "cancelled") | .name] | join(", ")' <<<"$jobs_json")
+          failed=$(jq -r '[.jobs[] | select((.name | startswith("Build executables")) and .conclusion == "failure") | .name] | join(", ")' <<<"$jobs_json")
+
+          if [ "$bump" != "success" ]; then
+            echo "the version bump did not succeed ($bump); a human should look, not retrying"; exit 0
+          fi
+          if [ -n "$failed" ]; then
+            echo "::warning::a build really failed ($failed); not retrying, read its log"
+          fi
+          if [ -z "$cancelled" ]; then
+            echo "no cancelled build job, nothing to retry"; exit 0
+          fi
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::error::run $id still lacks: $cancelled after $attempt attempts; giving up, re-run by hand"; exit 1
+          fi
+
+          echo "retrying run $id (attempt $attempt of $MAX_ATTEMPTS), missing: $cancelled"
+          if [ -n "$DRY_RUN" ]; then
+            echo "DRY RUN: would run: gh run rerun $id --failed"; exit 0
+          fi
+          gh run rerun "$id" -R "$REPO" --failed
