@@ -401,6 +401,21 @@ export function isValidRegex(expression: string): boolean {
   }
 }
 
+/** The persisted yatfa sidebar filter (WARDEN-2307); see UiState.yatfaAgentFilter. */
+export interface YatfaAgentFilterPref {
+  projects: string[];
+  roles: string[];
+  showStopped: boolean;
+}
+
+/** Defensive normalizer: non-array → [], non-string/empty entries dropped, duplicates collapsed, non-boolean showStopped → false. */
+export function parseYatfaAgentFilter(raw: unknown): YatfaAgentFilterPref {
+  const o = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const ids = (x: unknown): string[] =>
+    Array.isArray(x) ? [...new Set(x.filter((e): e is string => typeof e === 'string' && e.trim() !== ''))] : [];
+  return { projects: ids(o.projects), roles: ids(o.roles), showStopped: o.showStopped === true };
+}
+
 export interface UiState {
   // Browser-tab-style project pane-sets (WARDEN-256). Each workspace owns its own
   // openPanes + focused + recentlyClosed; switching the active workspace swaps the
@@ -581,6 +596,12 @@ export interface UiState {
   // grouping survives reload. Defensive allow-list normalizer in loadUi below.
   // WARDEN-741 widened this to the 3rd 'project' mode — see the loadUi normalizer.
   healthGroupBy?: 'health' | 'host' | 'project';
+  // WARDEN-2307: the yatfa sidebar section's project/type/Show-stopped filter
+  // (WARDEN-2303), previously section-local useState that reset on every
+  // restart. Shape mirrors yatfaAgents.ts's YatfaAgentFilter (declared inline,
+  // not imported: lib/storage has no dependency on the yatfa feed module).
+  // Defensive parseYatfaAgentFilter normalizer in loadUi below.
+  yatfaAgentFilter?: YatfaAgentFilterPref;
   // WARDEN-500: the per-host expand/collapse state INSIDE Host grouping (which
   // hosts are collapsed). Was a HealthDashboard-local useState that reset to {}
   // on every Warden restart — so the durable grouping choice (WARDEN-468) survived
@@ -921,6 +942,7 @@ export const DEFAULT_UI: UiState = {
   snippets: STARTER_SNIPPETS, defaultNewChatCwd: '', defaultNewChatCwdByHost: {},
   defaultShell: '', defaultShellByHost: {},
   paneHost: {}, healthGroupBy: 'health', healthCollapsedHosts: {}, hostLabels: {},
+  yatfaAgentFilter: { projects: [], roles: [], showStopped: false },
 };
 
 // The single type-checked source for the set of UiState prefs App's saveUi effect
@@ -948,7 +970,7 @@ export const PERSISTED_PREF_KEYS = [
   'theme', 'density', 'paneLayout', 'paneColRatios', 'paneRowRatios', 'onExitBehavior', 'autoFocusNewPane',
   'defaultNewChatCwd', 'defaultNewChatCwdByHost', 'snippets',
   'defaultShell', 'defaultShellByHost',
-  'paneHost', 'healthGroupBy', 'healthCollapsedHosts', 'hostLabels',
+  'paneHost', 'healthGroupBy', 'healthCollapsedHosts', 'hostLabels', 'yatfaAgentFilter',
 ] as const satisfies readonly (keyof Omit<UiState, 'restoreOnStartup'>)[];
 
 // The WORKSPACE + LAYOUT set that Settings → Reset → "Reset appearance & UI
@@ -1028,6 +1050,8 @@ export function resetUiPrefDefaults(): ResetUiDefaults {
     healthGroupBy: 'health',
     healthCollapsedHosts: {},
     hostLabels: {},
+    // Yatfa sidebar filter (WARDEN-2307) — a view pref, reset like the rest.
+    yatfaAgentFilter: { projects: [], roles: [], showStopped: false },
     // Terminal
     terminalFontSize: 14,
     terminalScrollback: 10000,
@@ -1185,6 +1209,9 @@ export function loadUi(): UiState {
         // per-host maps (WARDEN-1027): require string keys, and strictly boolean
         // values here — drop anything else; a non-object → {}.
         healthCollapsedHosts: parseCollapsedHosts(v.healthCollapsedHosts),
+        // WARDEN-2307: defensive parse of the yatfa sidebar filter — a corrupt
+        // payload yields the default for THIS pref only, never blanking others.
+        yatfaAgentFilter: parseYatfaAgentFilter(v.yatfaAgentFilter),
         // WARDEN-490 — per-host display labels. Sanitized to a host→label map
         // with empty values dropped (no label = today's behavior). Display-only;
         // never sent to the backend.

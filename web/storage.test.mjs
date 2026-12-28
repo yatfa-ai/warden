@@ -559,6 +559,45 @@ test('the pref survives an empty-mode mount (carried by the live spread, not the
   assert.equal(loadUi().fileViewerViewMode, 'source');
 });
 
+console.log('\nyatfaAgentFilter (yatfa sidebar project/type/Show-stopped filter) round-trips through loadUi/saveUi — WARDEN-2307');
+test('defaults to every project and type, running only, when nothing is stored', () => {
+  reset();
+  assert.deepEqual(loadUi().yatfaAgentFilter, { projects: [], roles: [], showStopped: false });
+  assert.deepEqual(DEFAULT_UI.yatfaAgentFilter, { projects: [], roles: [], showStopped: false });
+});
+test('a saved filter round-trips', () => {
+  reset();
+  const f = { projects: ['p1', '__other__'], roles: ['worker'], showStopped: true };
+  saveUi({ ...loadUi(), yatfaAgentFilter: f });
+  assert.deepEqual(loadUi().yatfaAgentFilter, f);
+});
+test('a legacy payload without the key loads the default and keeps the other prefs', () => {
+  reset();
+  mem.set('warden:ui:v3', JSON.stringify({ activeTabs: ['x'], healthGroupBy: 'host' }));
+  assert.deepEqual(loadUi().yatfaAgentFilter, { projects: [], roles: [], showStopped: false });
+  assert.equal(loadUi().healthGroupBy, 'host');
+});
+test('garbage values sanitize to the default without blanking the other prefs', () => {
+  for (const bad of ['all', null, 42, ['p1'], { projects: 'p1', roles: 7, showStopped: 'yes' }]) {
+    reset();
+    mem.set('warden:ui:v3', JSON.stringify({ activeTabs: ['x'], healthGroupBy: 'host', yatfaAgentFilter: bad }));
+    assert.deepEqual(loadUi().yatfaAgentFilter, { projects: [], roles: [], showStopped: false }, JSON.stringify(bad));
+    assert.equal(loadUi().healthGroupBy, 'host', 'a corrupt filter must not blank other prefs');
+  }
+});
+test('mixed arrays keep only string entries; a non-boolean showStopped is false', () => {
+  reset();
+  mem.set('warden:ui:v3', JSON.stringify({ activeTabs: ['x'], yatfaAgentFilter: { projects: ['p1', 2, null, '', { a: 1 }, 'p1', 'p2'], roles: ['worker', false], showStopped: 'yes' } }));
+  assert.deepEqual(loadUi().yatfaAgentFilter, { projects: ['p1', 'p2'], roles: ['worker'], showStopped: false });
+});
+test('yatfaAgentFilter is a pref the UI reset restores (not workspace/layout)', () => {
+  reset();
+  assert.ok(PERSISTED_PREF_KEYS.includes('yatfaAgentFilter'));
+  assert.deepEqual(resetUiPrefDefaults().yatfaAgentFilter, { projects: [], roles: [], showStopped: false });
+  const live = { ...loadUi(), yatfaAgentFilter: { projects: ['p1'], roles: ['worker'], showStopped: true } };
+  assert.deepEqual(resetUiPrefsPreservingWorkspace(live).yatfaAgentFilter, { projects: [], roles: [], showStopped: false });
+});
+
 console.log('\nhealthCollapsedHosts (Health dashboard per-host collapse state inside Host grouping) round-trips through loadUi/saveUi — WARDEN-500');
 // WARDEN-500: the per-host expand/collapse state inside Health's Host grouping
 // (WARDEN-237) silently reset to {} on every Warden restart because it was a
