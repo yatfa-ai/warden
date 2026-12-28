@@ -1,5 +1,5 @@
 // yatfa agents, client side (WARDEN-2274): the pure half of the sidebar's
-// read-only "yatfa" section. No React, no imports — the reducer and the grouping
+// read-only "yatfa" section. No React, one pure import (the session pane id) — the reducer and the grouping
 // are unit-tested directly (web/yatfaAgents.test.mjs).
 //
 // The frames are those of GET /api/yatfa/agents/stream (src/yatfaRoutes.js): the
@@ -13,6 +13,8 @@
 //
 // A frame that is not one of those, or whose JSON does not parse, is IGNORED and
 // never thrown: a stream glitch must not take the sidebar down.
+
+import { yatfaSessionPaneId } from '@/lib/yatfaSessionPane';
 
 export interface YatfaAgent {
   readonly id: string;
@@ -231,6 +233,36 @@ export function matchYatfaAgentToChat<C extends MatchableChat>(
   const want = agent.hostName.toLowerCase();
   const narrowed = candidates.filter((c) => typeof c.host === 'string' && c.host.toLowerCase() === want);
   return narrowed.length === 1 ? narrowed[0] : null;
+}
+
+/** Which way a click opens a yatfa agent that has both a Docker terminal and a Session pane (WARDEN-2313). */
+export type YatfaOpenWith = 'terminal' | 'session';
+
+export type YatfaOpenTarget =
+  | { readonly kind: 'terminal'; readonly id: string }
+  | { readonly kind: 'session'; readonly id: string }
+  | null;
+
+/**
+ * What a click on a yatfa row opens (WARDEN-2313), as pure data:
+ *   - no Docker chat: a running agent opens its Session pane, a stopped one nothing;
+ *   - a Docker chat and `terminal`: that terminal (the default, today's behaviour);
+ *   - a Docker chat and `session`: the Session pane while the agent runs — it needs
+ *     a running agent — otherwise the terminal, because a stopped Docker chat still opens.
+ * `chat` is the matched Docker chat (see matchYatfaAgentToChat); the terminal
+ * target's id is its `key || id`, exactly what a Docker row's open takes. The
+ * session target's id is `yatfa-session:<agent id>`; an agent whose id is not a
+ * canonical UUID has no Session pane, so it can only ever resolve to its terminal.
+ */
+export function resolveYatfaOpen(
+  agent: { readonly id: string; readonly running: boolean },
+  chat: { readonly id: string; readonly key?: string } | null,
+  openWith: YatfaOpenWith,
+): YatfaOpenTarget {
+  const paneId = agent.running ? yatfaSessionPaneId(agent.id) : null;
+  if (!chat) return paneId === null ? null : { kind: 'session', id: paneId };
+  if (openWith === 'session' && paneId !== null) return { kind: 'session', id: paneId };
+  return { kind: 'terminal', id: chat.key || chat.id };
 }
 
 /** The fixed id the trailing "Other" (no project) group is picked by in a project filter. */

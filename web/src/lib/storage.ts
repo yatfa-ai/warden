@@ -416,6 +416,14 @@ export function parseYatfaAgentFilter(raw: unknown): YatfaAgentFilterPref {
   return { projects: ids(o.projects), roles: ids(o.roles), showStopped: o.showStopped === true };
 }
 
+/** Which way a click opens a yatfa agent that has BOTH a Docker terminal and a Session pane (WARDEN-2313). */
+export type YatfaOpenWithPref = 'terminal' | 'session';
+
+/** Defensive normalizer: anything but 'session' is the default 'terminal'. */
+export function parseYatfaOpenWith(raw: unknown): YatfaOpenWithPref {
+  return raw === 'session' ? 'session' : 'terminal';
+}
+
 export interface UiState {
   // Browser-tab-style project pane-sets (WARDEN-256). Each workspace owns its own
   // openPanes + focused + recentlyClosed; switching the active workspace swaps the
@@ -602,6 +610,10 @@ export interface UiState {
   // not imported: lib/storage has no dependency on the yatfa feed module).
   // Defensive parseYatfaAgentFilter normalizer in loadUi below.
   yatfaAgentFilter?: YatfaAgentFilterPref;
+  // WARDEN-2313: which way a click opens a yatfa agent that has BOTH a Docker
+  // terminal and a Session pane. Default 'terminal' (today's behaviour).
+  // Defensive parseYatfaOpenWith normalizer in loadUi below.
+  yatfaOpenWith?: YatfaOpenWithPref;
   // WARDEN-500: the per-host expand/collapse state INSIDE Host grouping (which
   // hosts are collapsed). Was a HealthDashboard-local useState that reset to {}
   // on every Warden restart — so the durable grouping choice (WARDEN-468) survived
@@ -943,6 +955,7 @@ export const DEFAULT_UI: UiState = {
   defaultShell: '', defaultShellByHost: {},
   paneHost: {}, healthGroupBy: 'health', healthCollapsedHosts: {}, hostLabels: {},
   yatfaAgentFilter: { projects: [], roles: [], showStopped: false },
+  yatfaOpenWith: 'terminal',
 };
 
 // The single type-checked source for the set of UiState prefs App's saveUi effect
@@ -970,7 +983,7 @@ export const PERSISTED_PREF_KEYS = [
   'theme', 'density', 'paneLayout', 'paneColRatios', 'paneRowRatios', 'onExitBehavior', 'autoFocusNewPane',
   'defaultNewChatCwd', 'defaultNewChatCwdByHost', 'snippets',
   'defaultShell', 'defaultShellByHost',
-  'paneHost', 'healthGroupBy', 'healthCollapsedHosts', 'hostLabels', 'yatfaAgentFilter',
+  'paneHost', 'healthGroupBy', 'healthCollapsedHosts', 'hostLabels', 'yatfaAgentFilter', 'yatfaOpenWith',
 ] as const satisfies readonly (keyof Omit<UiState, 'restoreOnStartup'>)[];
 
 // The WORKSPACE + LAYOUT set that Settings → Reset → "Reset appearance & UI
@@ -1052,6 +1065,8 @@ export function resetUiPrefDefaults(): ResetUiDefaults {
     hostLabels: {},
     // Yatfa sidebar filter (WARDEN-2307) — a view pref, reset like the rest.
     yatfaAgentFilter: { projects: [], roles: [], showStopped: false },
+    // Yatfa "Open with" choice (WARDEN-2313) — a view pref, reset like the filter.
+    yatfaOpenWith: 'terminal',
     // Terminal
     terminalFontSize: 14,
     terminalScrollback: 10000,
@@ -1212,6 +1227,8 @@ export function loadUi(): UiState {
         // WARDEN-2307: defensive parse of the yatfa sidebar filter — a corrupt
         // payload yields the default for THIS pref only, never blanking others.
         yatfaAgentFilter: parseYatfaAgentFilter(v.yatfaAgentFilter),
+        // WARDEN-2313: anything but 'session' loads as the default 'terminal'.
+        yatfaOpenWith: parseYatfaOpenWith(v.yatfaOpenWith),
         // WARDEN-490 — per-host display labels. Sanitized to a host→label map
         // with empty values dropped (no label = today's behavior). Display-only;
         // never sent to the backend.

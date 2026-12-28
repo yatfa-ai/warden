@@ -42,7 +42,7 @@ await load('src/lib/yatfaSessionPane.ts', 'yatfaSessionPane.mjs');
 await load('src/lib/electron.ts', 'electron.mjs');
 writeFileSync(join(tmpDir, 'useYatfaAgents.mjs'), 'export function useYatfaAgents() { throw new Error("hook not under test"); }\n');
 // WARDEN-2307: the section reads its filter from the uiStore; the stub is never rendered through the hooks here.
-writeFileSync(join(tmpDir, 'uiStoreStub.mjs'), 'export function useYatfaAgentFilter() { throw new Error("store hook not under test"); }\nexport function useSetYatfaAgentFilter() { throw new Error("store hook not under test"); }\n');
+writeFileSync(join(tmpDir, 'uiStoreStub.mjs'), 'export function useYatfaAgentFilter() { throw new Error("store hook not under test"); }\nexport function useSetYatfaAgentFilter() { throw new Error("store hook not under test"); }\nexport function useYatfaOpenWith() { throw new Error("store hook not under test"); }\nexport function useSetYatfaOpenWith() { throw new Error("store hook not under test"); }\n');
 writeFileSync(join(tmpDir, 'statusDot.mjs'), `import { createElement as h } from 'react';
 export function StatusDot(p) { return h('i', { 'data-dot': '1', 'data-tone': p.tone, 'data-label': p.label }); }\n`);
 // Radix ui primitives (WARDEN-2303 filter controls) stubbed as plain elements.
@@ -150,9 +150,10 @@ test('sidebar: without an open handler, or with a non-UUID agent id, a running r
 
 test('sidebar source: the session click opens the yatfa-session pane id through the same onOpenChat', () => {
   const src = read('src/components/sidebar/YatfaAgentsSection.tsx');
-  assert.match(src, /onClick=\{\(\) => onOpenChat\(sessionPaneId\)\}/);
-  assert.match(src, /yatfaSessionPaneId\(a\.id\)/);
-  assert.match(src, /!chat && a\.running && onOpenChat/);
+  assert.match(src, /onClick=\{\(\) => onOpenChat\(target\.id\)\}/);
+  assert.match(src, /resolveYatfaOpen\(a, chat, openWith\)/);
+  // WARDEN-2313: the session pane id itself comes from the pure resolver.
+  assert.match(read('src/lib/yatfaAgents.ts'), /yatfaSessionPaneId\(agent\.id\)/);
 });
 
 test('PaneGrid branches on the helper, closes via onClose only, and the tile gets no token and builds no URL', () => {

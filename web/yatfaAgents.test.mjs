@@ -43,7 +43,7 @@ async function load(srcRel, name) {
 await load('src/lib/yatfaAgents.ts', 'yatfaAgents.mjs');
 await load('src/lib/yatfaSessionPane.ts', 'yatfaSessionPane.mjs');
 writeFileSync(join(tmpDir, 'useYatfaAgents.mjs'), 'export function useYatfaAgents() { throw new Error("hook not under test"); }\n');
-writeFileSync(join(tmpDir, 'uiStoreStub.mjs'), 'export function useYatfaAgentFilter() { throw new Error("store hook not under test"); }\nexport function useSetYatfaAgentFilter() { throw new Error("store hook not under test"); }\n');
+writeFileSync(join(tmpDir, 'uiStoreStub.mjs'), 'export function useYatfaAgentFilter() { throw new Error("store hook not under test"); }\nexport function useSetYatfaAgentFilter() { throw new Error("store hook not under test"); }\nexport function useYatfaOpenWith() { throw new Error("store hook not under test"); }\nexport function useSetYatfaOpenWith() { throw new Error("store hook not under test"); }\n');
 writeFileSync(join(tmpDir, 'statusDot.mjs'), `import { createElement as h } from 'react';
 export function StatusDot(p) { return h('i', { 'data-dot': '1', 'data-tone': p.tone, 'data-label': p.label }); }\n`);
 // The ui primitives are Radix wrappers (portals, no DOM here): stubbed as plain
@@ -246,9 +246,10 @@ test('markup: without chats or an open handler no row is a button', () => {
   assert.equal(rowButtons(render(s, { filter: ALL, chats: [chat('box-a', 'acme-worker-2')] })).length, 0);
 });
 
-test('the click calls onOpenChat with the matched chat key || id', () => {
+test('the click calls onOpenChat with the resolved target (the matched chat key || id under the default pref)', () => {
   const src = readFileSync(resolve(__dirname, 'src/components/sidebar/YatfaAgentsSection.tsx'), 'utf8');
-  assert.match(src, /onClick=\{\(\) => onOpenChat\(chat\.key \|\| chat\.id\)\}/);
+  assert.match(src, /onClick=\{\(\) => onOpenChat\(target\.id\)\}/);
+  assert.match(src, /resolveYatfaOpen\(a, chat, openWith\)/);
   const cs = readFileSync(resolve(__dirname, 'src/components/ChatSidebar.tsx'), 'utf8');
   assert.match(cs, /<YatfaAgentsSection chats=\{chats\} onOpenChat=\{onOpenChat\} \/>/);
 });
@@ -501,4 +502,125 @@ test('YatfaAgentsSection reads the filter from the uiStore, not section-local st
   assert.match(src, /useYatfaAgentFilter\(\)/);
   assert.match(src, /useSetYatfaAgentFilter\(\)/);
   assert.doesNotMatch(src, /useState|Session-only/);
+});
+
+// ── "Open with" (WARDEN-2313) ──
+const UUID_A = '11111111-2222-3333-4444-555555555555';
+const PANE_A = `yatfa-session:${UUID_A}`;
+const dchat = { id: 'box:c-x', key: 'c-x' };
+
+test('resolveYatfaOpen: no chat + running → session; no chat + not running → null (either pref)', () => {
+  for (const w of ['terminal', 'session']) {
+    assert.deepEqual(L.resolveYatfaOpen({ id: UUID_A, running: true }, null, w), { kind: 'session', id: PANE_A });
+    assert.equal(L.resolveYatfaOpen({ id: UUID_A, running: false }, null, w), null);
+  }
+});
+
+test('resolveYatfaOpen: chat + terminal → terminal (key || id), running or not', () => {
+  assert.deepEqual(L.resolveYatfaOpen({ id: UUID_A, running: true }, dchat, 'terminal'), { kind: 'terminal', id: 'c-x' });
+  assert.deepEqual(L.resolveYatfaOpen({ id: UUID_A, running: false }, dchat, 'terminal'), { kind: 'terminal', id: 'c-x' });
+  assert.deepEqual(L.resolveYatfaOpen({ id: UUID_A, running: true }, { id: 'box:c-y' }, 'terminal'), { kind: 'terminal', id: 'box:c-y' });
+});
+
+test('resolveYatfaOpen: chat + session + running → session; chat + session + NOT running → terminal', () => {
+  assert.deepEqual(L.resolveYatfaOpen({ id: UUID_A, running: true }, dchat, 'session'), { kind: 'session', id: PANE_A });
+  assert.deepEqual(L.resolveYatfaOpen({ id: UUID_A, running: false }, dchat, 'session'), { kind: 'terminal', id: 'c-x' });
+});
+
+test('resolveYatfaOpen: an agent id that is not a UUID has no Session pane — terminal when matched, else null', () => {
+  assert.deepEqual(L.resolveYatfaOpen({ id: 'r2', running: true }, dchat, 'session'), { kind: 'terminal', id: 'c-x' });
+  assert.equal(L.resolveYatfaOpen({ id: 'r2', running: true }, null, 'session'), null);
+});
+
+test('resolveYatfaOpen composes with the matcher: an unresolvable tie (no match) falls to the session pane, a null containerName too', () => {
+  const tied = [chat('h1', 'c-t'), chat('h2', 'c-t')];
+  const a = { id: UUID_A, containerName: 'c-t', hostName: 'nowhere', running: true };
+  assert.equal(L.matchYatfaAgentToChat(a, tied), null);
+  assert.deepEqual(L.resolveYatfaOpen(a, L.matchYatfaAgentToChat(a, tied), 'terminal'), { kind: 'session', id: PANE_A });
+  const nc = { id: UUID_A, containerName: null, hostName: null, running: true };
+  assert.deepEqual(L.resolveYatfaOpen(nc, L.matchYatfaAgentToChat(nc, tied), 'session'), { kind: 'session', id: PANE_A });
+});
+
+const bothState = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'Alpha', agents: [
+  agent(UUID_A, 'both', { container_name: 'c-both', running: true }),
+] }]));
+const bothChats = [chat('box', 'c-both')];
+
+test('markup: pref terminal (default) keeps a matched running row on "Open its terminal"; the control is shown with Terminal pressed', () => {
+  const html = render(bothState, { chats: bothChats, onOpenChat: () => {} });
+  assert.match(html, new RegExp(`<button[^>]*title="Open its terminal"[^>]*data-testid="yatfa-agent-${UUID_A}"`));
+  assert.match(html, /data-testid="yatfa-open-with"/);
+  assert.match(html, /<button[^>]*aria-pressed="true"[^>]*data-testid="yatfa-open-with-terminal"/);
+  assert.match(html, /<button[^>]*aria-pressed="false"[^>]*data-testid="yatfa-open-with-session"/);
+});
+
+test('markup: pref session makes a matched running row render "Open its session"', () => {
+  const html = render(bothState, { chats: bothChats, onOpenChat: () => {}, openWith: 'session' });
+  assert.match(html, new RegExp(`<button[^>]*title="Open its session"[^>]*data-testid="yatfa-agent-${UUID_A}"`));
+  assert.doesNotMatch(html, /Open its terminal/);
+  assert.match(html, /<button[^>]*aria-pressed="true"[^>]*data-testid="yatfa-open-with-session"/);
+});
+
+test('markup: a click opens the resolved target through onOpenChat only (terminal key, or the session pane id)', () => {
+  const find = (n, id) => {
+    if (Array.isArray(n)) return n.map((c) => find(c, id)).find(Boolean);
+    if (!n || typeof n !== 'object' || !n.props) return null;
+    return n.props['data-testid'] === id ? n : find(n.props.children, id);
+  };
+  for (const [openWith, expected] of [['terminal', 'c-both'], ['session', PANE_A]]) {
+    const opened = [];
+    const tree = V.YatfaAgentsView({ state: bothState, chats: bothChats, onOpenChat: (id) => opened.push(id), openWith });
+    find(tree, `yatfa-agent-${UUID_A}`).props.onClick();
+    assert.deepEqual(opened, [expected], openWith);
+  }
+});
+
+test('markup: a stopped matched agent still opens its terminal under pref session', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'Alpha', agents: [
+    agent(UUID_A, 'stopped', { container_name: 'c-both', running: false }),
+  ] }]));
+  const html = render(s, { chats: bothChats, onOpenChat: () => {}, openWith: 'session', filter: ALL });
+  assert.match(html, new RegExp(`<button[^>]*title="Open its terminal"[^>]*data-testid="yatfa-agent-${UUID_A}"`));
+  // No running agent has both ways to open, so the choice is not offered.
+  assert.doesNotMatch(html, /yatfa-open-with/);
+});
+
+test('markup: the control is hidden when no listed running agent has a Docker match, or when rows cannot open', () => {
+  assert.doesNotMatch(render(bothState, { chats: [], onOpenChat: () => {} }), /yatfa-open-with/);
+  assert.doesNotMatch(render(bothState, { chats: bothChats }), /yatfa-open-with/);
+  // A matched agent filtered out of the list does not count.
+  const two = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'Alpha', agents: [
+    agent(UUID_A, 'both', { container_name: 'c-both', running: true }),
+    agent('22222222-2222-3333-4444-555555555555', 'plain', { container_name: null, running: true, role: 'reviewer' }),
+  ] }]));
+  assert.match(render(two, { chats: bothChats, onOpenChat: () => {}, filter: flt({ roles: ['worker'] }) }), /yatfa-open-with/);
+  assert.doesNotMatch(render(two, { chats: bothChats, onOpenChat: () => {}, filter: flt({ roles: ['reviewer'] }) }), /yatfa-open-with/);
+});
+
+test('markup: the control\'s buttons call onOpenWithChange with the chosen value', () => {
+  const find = (n, id) => {
+    if (Array.isArray(n)) return n.map((c) => find(c, id)).find(Boolean);
+    if (!n || typeof n !== 'object' || !n.props) return null;
+    return n.props['data-testid'] === id ? n : find(n.props.children, id);
+  };
+  let got = null;
+  const tree = V.YatfaAgentsView({ state: bothState, chats: bothChats, onOpenChat: () => {}, onOpenWithChange: (v) => { got = v; } });
+  // OpenWithControl is a function component element: expand it by calling its type.
+  const ctl = find(tree, 'yatfa-open-with') ?? null;
+  assert.equal(ctl, null, 'the control is a component element, not inlined host markup');
+  const el = (function walk(n) {
+    if (Array.isArray(n)) return n.map(walk).find(Boolean);
+    if (!n || typeof n !== 'object' || !n.props) return null;
+    return typeof n.type === 'function' && 'onChange' in n.props && 'value' in n.props ? n : walk(n.props.children);
+  })(tree);
+  assert.ok(el, 'OpenWithControl element present');
+  find(el.type(el.props), 'yatfa-open-with-session').props.onClick();
+  assert.equal(got, 'session');
+});
+
+test('source guard: the section reads the choice from the uiStore (WARDEN-2313)', () => {
+  const src = readFileSync(resolve(__dirname, 'src/components/sidebar/YatfaAgentsSection.tsx'), 'utf8');
+  assert.match(src, /openWith=\{openWith\}/);
+  assert.match(src, /onOpenWithChange=\{setOpenWith\}/);
+  assert.match(src, /useYatfaOpenWith\(\)/);
 });
