@@ -8,10 +8,10 @@
 //
 // `YatfaAgentsView` is the pure render (state in, markup out); `YatfaAgentsSection`
 // wires it to the feed hook and decides whether to show at all: only when the account
-// has any agent or access has ended. The section owns the filter state (WARDEN-2303):
-// running agents only by default, a "Show stopped" switch and project / type pickers.
+// has any agent or access has ended. The section reads the filter from the uiStore
+// (WARDEN-2303, persisted by WARDEN-2307): running agents only by default, a "Show
+// stopped" switch and project / type pickers.
 
-import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { StatusDot } from '@/components/StatusDot';
 import { Button } from '@/components/ui/button';
@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { useYatfaAgents } from '@/lib/useYatfaAgents';
+import { useSetYatfaAgentFilter, useYatfaAgentFilter } from '@/lib/uiStore';
 import {
   ACCESS_ENDED_LINE,
   DEFAULT_YATFA_AGENT_FILTER,
@@ -31,6 +32,7 @@ import {
   isAccessEnded,
   isYatfaFilterActive,
   matchYatfaAgentToChat,
+  pruneYatfaFilter,
   yatfaFilterOptions,
   type MatchableChat,
   type YatfaAgentFilter,
@@ -101,17 +103,21 @@ export function YatfaAgentsView({
   reconnecting = false,
   chats = [],
   onOpenChat,
-  filter = DEFAULT_YATFA_AGENT_FILTER,
+  filter: savedFilter = DEFAULT_YATFA_AGENT_FILTER,
   onFilterChange = () => {},
 }: YatfaAgentsViewProps) {
   if (!yatfaSectionVisible(state)) return null;
   const accessEnded = isAccessEnded(state);
   const allGroups = accessEnded ? [] : groupYatfaProjects(state.projects);
+  const options = yatfaFilterOptions(allGroups);
+  // A saved filter (WARDEN-2307) may name a project/type that no longer exists: the
+  // view works from the pruned copy, so the pickers, the "narrowed" state and the
+  // empty-state rows never describe a selection nobody can see or clear.
+  const filter = pruneYatfaFilter(savedFilter, options);
   const groups = filterYatfaGroups(allGroups, filter);
   const count = (gs: readonly { agents: readonly unknown[] }[]) => gs.reduce((n, g) => n + g.agents.length, 0);
   const shown = count(groups);
   const total = count(allGroups);
-  const options = yatfaFilterOptions(allGroups);
   const narrowed = filter.projects.length > 0 || filter.roles.length > 0;
 
   return (
@@ -243,8 +249,9 @@ export function YatfaAgentsView({
 
 export function YatfaAgentsSection({ chats, onOpenChat }: Pick<YatfaAgentsViewProps, 'chats' | 'onOpenChat'>) {
   const { state, reconnecting } = useYatfaAgents();
-  // Session-only: the filter resets on reload (persisting it is its own slice).
-  const [filter, setFilter] = useState<YatfaAgentFilter>(DEFAULT_YATFA_AGENT_FILTER);
+  // Persisted in the uiStore (WARDEN-2307): the choice survives a restart.
+  const filter = useYatfaAgentFilter();
+  const setFilter = useSetYatfaAgentFilter();
   return (
     <YatfaAgentsView
       state={state}

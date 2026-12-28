@@ -87,7 +87,7 @@ import {
 import { clampLayoutWidths } from '@/lib/layout';
 import { toggleGroupSelection } from '@/lib/selection';
 import { bumpReconnectToken as bumpReconnectTokenIn } from '@/lib/paneAttach';
-import type { PaneLayout, RestoreOnStartup, ObsUi, RecentlyClosedEntry } from '@/lib/storage';
+import type { PaneLayout, RestoreOnStartup, ObsUi, RecentlyClosedEntry, YatfaAgentFilterPref } from '@/lib/storage';
 import type { TimestampFormat } from '@/lib/formatTimestamp';
 import type { HostLabels } from '@/lib/chatDisplay';
 import type { Theme, TerminalColorScheme } from '@/lib/theme';
@@ -400,6 +400,19 @@ export interface UiStoreState {
   healthGroupBy: 'health' | 'host' | 'project';
   /** Set the health grouping mode. The persisted write follows via useConfigPersistence's merged snapshot. */
   setHealthGroupBy: (v: 'health' | 'host' | 'project') => void;
+  /**
+   * The yatfa sidebar section's project/type/Show-stopped filter (WARDEN-2307,
+   * WARDEN-2303). Persisted, so the choice survives a restart. Default mirrors
+   * DEFAULT_UI (every project and type, running only). The setter stores a COPY
+   * of the arrays; the view prunes ids that no longer exist at render time and
+   * never rewrites the stored value from a transient empty feed.
+   */
+  yatfaAgentFilter: YatfaAgentFilterPref;
+  setYatfaAgentFilter: (v: {
+    readonly projects: readonly string[];
+    readonly roles: readonly string[];
+    readonly showStopped: boolean;
+  }) => void;
   /**
    * The per-host expand/collapse state INSIDE Host grouping (WARDEN-237,
    * persisted in WARDEN-500) — the companion that made WARDEN-468's durable
@@ -1014,6 +1027,7 @@ export const STORE_PERSISTED_KEYS = [
   'terminalColorScheme',
   'healthGroupBy',
   'healthCollapsedHosts',
+  'yatfaAgentFilter',
   'paneColRatios',
   'paneRowRatios',
   'sourceControlCollapsed',
@@ -1068,6 +1082,7 @@ export function selectPersistedStorePrefs(
     terminalColorScheme: state.terminalColorScheme,
     healthGroupBy: state.healthGroupBy,
     healthCollapsedHosts: state.healthCollapsedHosts,
+    yatfaAgentFilter: state.yatfaAgentFilter,
     paneColRatios: state.paneColRatios,
     paneRowRatios: state.paneRowRatios,
     sourceControlCollapsed: state.sourceControlCollapsed,
@@ -1172,6 +1187,7 @@ export type UiStoreSeed = Partial<
     | 'terminalColorScheme'
     | 'healthGroupBy'
     | 'healthCollapsedHosts'
+    | 'yatfaAgentFilter'
     | 'paneColRatios'
     | 'paneRowRatios'
     | 'sourceControlCollapsed'
@@ -1378,6 +1394,12 @@ export function createUiStore(seed: UiStoreSeed = {}) {
     setHealthGroupBy: (healthGroupBy) => set({ healthGroupBy }),
     healthCollapsedHosts: seed.healthCollapsedHosts ?? persisted.healthCollapsedHosts ?? {},
     setHealthCollapsedHosts: (healthCollapsedHosts) => set({ healthCollapsedHosts }),
+    // WARDEN-2307: the yatfa sidebar filter, ??-only — the literal mirrors
+    // DEFAULT_UI (pinned against it by uiStore.test.mjs); loadUi's
+    // parseYatfaAgentFilter already normalizes a persisted payload.
+    yatfaAgentFilter: seed.yatfaAgentFilter ?? persisted.yatfaAgentFilter ?? { projects: [], roles: [], showStopped: false },
+    setYatfaAgentFilter: (f) =>
+      set({ yatfaAgentFilter: { projects: [...f.projects], roles: [...f.roles], showStopped: f.showStopped } }),
     // WARDEN-1433 (roadmap WARDEN-1204 slice 14): the pane-ratio pair, ??-only
     // — both literals mirror DEFAULT_UI (pinned against it by
     // uiStore.test.mjs), exactly as the App useStates they replaced seeded
@@ -2176,6 +2198,16 @@ export function useSetTerminalColorScheme(): (v: TerminalColorScheme) => void {
  */
 export function useHealthGroupBy(): 'health' | 'host' | 'project' {
   return useUiStore((s) => s.healthGroupBy);
+}
+
+/** The yatfa sidebar section's persisted filter (WARDEN-2307). */
+export function useYatfaAgentFilter(): YatfaAgentFilterPref {
+  return useUiStore((s) => s.yatfaAgentFilter);
+}
+
+/** The yatfa filter setter (YatfaAgentsSection). Stable across renders. */
+export function useSetYatfaAgentFilter(): UiStoreState['setYatfaAgentFilter'] {
+  return useUiStore((s) => s.setYatfaAgentFilter);
 }
 
 /** The grouping-mode setter (HealthDashboard's mode buttons; also App's resetSetters). Stable across renders. */

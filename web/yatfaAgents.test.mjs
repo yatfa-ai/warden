@@ -24,6 +24,7 @@ const SPECS = {
   '@/lib/yatfaAgents': './yatfaAgents.mjs',
   '@/lib/yatfaSessionPane': './yatfaSessionPane.mjs',
   '@/lib/useYatfaAgents': './useYatfaAgents.mjs',
+  '@/lib/uiStore': './uiStoreStub.mjs',
   '@/components/StatusDot': './statusDot.mjs',
   '@/components/ui/button': './ui.mjs',
   '@/components/ui/switch': './ui.mjs',
@@ -42,6 +43,7 @@ async function load(srcRel, name) {
 await load('src/lib/yatfaAgents.ts', 'yatfaAgents.mjs');
 await load('src/lib/yatfaSessionPane.ts', 'yatfaSessionPane.mjs');
 writeFileSync(join(tmpDir, 'useYatfaAgents.mjs'), 'export function useYatfaAgents() { throw new Error("hook not under test"); }\n');
+writeFileSync(join(tmpDir, 'uiStoreStub.mjs'), 'export function useYatfaAgentFilter() { throw new Error("store hook not under test"); }\nexport function useSetYatfaAgentFilter() { throw new Error("store hook not under test"); }\n');
 writeFileSync(join(tmpDir, 'statusDot.mjs'), `import { createElement as h } from 'react';
 export function StatusDot(p) { return h('i', { 'data-dot': '1', 'data-tone': p.tone, 'data-label': p.label }); }\n`);
 // The ui primitives are Radix wrappers (portals, no DOM here): stubbed as plain
@@ -435,9 +437,68 @@ test('rows under the filter: Docker-matched stopped agent appears only after Sho
   assert.match(render(s2, { chats, onOpenChat: () => {}, filter: ALL }), /<div[^>]*data-testid="yatfa-agent-z1"/);
 });
 
-test('source guard: the section owns the filter state, the view is controlled', () => {
+test('source guard: the section reads the filter from the uiStore (WARDEN-2307), the view is controlled', () => {
   const src = readFileSync(resolve(__dirname, 'src/components/sidebar/YatfaAgentsSection.tsx'), 'utf8');
-  assert.match(src, /useState<YatfaAgentFilter>\(DEFAULT_YATFA_AGENT_FILTER\)/);
   assert.match(src, /filter=\{filter\}/);
   assert.match(src, /onFilterChange=\{setFilter\}/);
+});
+
+// ── a SAVED filter naming ids that no longer exist (WARDEN-2307) ──
+// The filter now survives restarts, so it can name a project or type that has
+// since vanished. It must never produce an empty list with no explanation.
+test('pruneYatfaFilter drops ids that are no longer offered and keeps the rest', () => {
+  const opts = L.yatfaFilterOptions(fiveGroups);
+  const pruned = L.pruneYatfaFilter(flt({ projects: ['gone', 'pb'], roles: ['ghost', 'worker'], showStopped: true }), opts);
+  assert.deepEqual([...pruned.projects], ['pb']);
+  assert.deepEqual([...pruned.roles], ['worker']);
+  assert.equal(pruned.showStopped, true);
+});
+
+test('pruneYatfaFilter returns the SAME object when nothing is stale, and never prunes against an empty feed', () => {
+  const f = flt({ projects: ['pa'], roles: ['worker'] });
+  assert.equal(L.pruneYatfaFilter(f, L.yatfaFilterOptions(fiveGroups)), f);
+  const stale = flt({ projects: ['gone'], roles: ['ghost'] });
+  assert.equal(L.pruneYatfaFilter(stale, L.yatfaFilterOptions([])), stale);
+});
+
+test('markup: a saved filter naming only a vanished project never yields an empty list without explanation', () => {
+  const html = render(fiveState, { filter: flt({ projects: ['gone'], roles: ['ghost'] }) });
+  // Pruned view: the stale ids are not a selection, so the default running-only list shows.
+  assert.deepEqual([...html.matchAll(/data-testid="(yatfa-agent-[a-z0-9]+)"/g)].map((m) => m[1]), ['yatfa-agent-a1', 'yatfa-agent-a3', 'yatfa-agent-b1']);
+  assert.doesNotMatch(html, /Projects · |Types · /);
+  assert.doesNotMatch(html, /data-testid="yatfa-no-match"/);
+});
+
+test('markup: a stale id beside nothing running shows "No running agents", not a silent empty list', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'Alpha', agents: [agent('a1', 'x'), agent('a2', 'y')] }]));
+  const html = render(s, { filter: flt({ projects: ['gone'] }) });
+  assert.match(html, /data-testid="yatfa-no-running"/);
+  assert.doesNotMatch(html, /Projects · /);
+});
+
+test('markup: a residual no-match (valid ids, no rows) still offers a working Clear filter', () => {
+  // 'pb' + 'reviewer' are both real ids but share no agent: not a stale case, so the row and Clear remain.
+  const html = render(fiveState, { filter: flt({ projects: ['pb', 'gone'], roles: ['reviewer'] }) });
+  assert.equal((html.match(/No agents match this filter/g) ?? []).length, 1);
+  assert.match(html, /data-testid="yatfa-filter-clear"/);
+});
+
+test('a picker write from a stale saved filter starts from the pruned selection', () => {
+  let got = null;
+  const tree = V.YatfaAgentsView({ state: fiveState, filter: flt({ projects: ['gone', 'pa'] }), onFilterChange: (f) => { got = f; } });
+  const find = (n) => {
+    if (Array.isArray(n)) return n.map(find).find(Boolean);
+    if (!n || typeof n !== 'object' || !n.props) return null;
+    return n.props['data-testid'] === 'yatfa-filter-show-stopped' ? n : find(n.props.children);
+  };
+  find(tree).props.onCheckedChange(true);
+  assert.deepEqual(got.projects, ['pa']);
+  assert.equal(got.showStopped, true);
+});
+
+test('YatfaAgentsSection reads the filter from the uiStore, not section-local state', () => {
+  const src = readFileSync(resolve(__dirname, 'src/components/sidebar/YatfaAgentsSection.tsx'), 'utf8');
+  assert.match(src, /useYatfaAgentFilter\(\)/);
+  assert.match(src, /useSetYatfaAgentFilter\(\)/);
+  assert.doesNotMatch(src, /useState|Session-only/);
 });

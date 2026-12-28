@@ -281,6 +281,26 @@ export function isYatfaFilterActive(filter: YatfaAgentFilter): boolean {
 }
 
 /**
+ * The filter with every project/type id that is no longer offered removed — the
+ * view-side derivation for a SAVED filter (WARDEN-2307) whose project or type has
+ * since vanished, so a stale id leaves neither a permanently empty list nor a
+ * phantom "narrowed" state. Pure: the stored value is never rewritten from this
+ * (a later picker/Clear write simply starts from the pruned view). When `options`
+ * offers nothing at all (feed still empty/reconnecting) nothing is pruned — an
+ * empty feed says nothing about which ids are gone. Returns the SAME object when
+ * nothing is pruned.
+ */
+export function pruneYatfaFilter(filter: YatfaAgentFilter, options: YatfaFilterOptions): YatfaAgentFilter {
+  if (options.projects.length === 0) return filter;
+  const knownProjects = new Set(options.projects.map((p) => p.id));
+  const knownRoles = new Set(options.roles.map((r) => r.role));
+  const projects = filter.projects.filter((id) => knownProjects.has(id));
+  const roles = filter.roles.filter((r) => knownRoles.has(r));
+  if (projects.length === filter.projects.length && roles.length === filter.roles.length) return filter;
+  return { ...filter, projects, roles };
+}
+
+/**
  * The groups the filter lets through: only matching agents, and a group left empty
  * is dropped. A selected project/type that no longer exists in the options is
  * ignored (a vanished project must not silently empty the list), and an agent with
