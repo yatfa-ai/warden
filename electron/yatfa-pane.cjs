@@ -15,7 +15,9 @@
 //   * paneUrl            the one URL a pane may show (canonical agent UUID,
 //                        bare http(s) origin) — anything else is null.
 //   * installPaneAuth    the bearer goes to requests whose origin is EXACTLY the
-//                        yatfa origin (re-checked inside the callback, not just
+//                        yatfa origin — or that origin's WebSocket form (http->ws,
+//                        https->wss, same host and port; the pane's live stream,
+//                        WARDEN-2300) — (re-checked inside the callback, not just
 //                        in the `urls` filter), the token is fetched per request
 //                        so a disconnect takes effect on the next one.
 //   * guardPane          the pane can never be navigated away from its URL; any
@@ -68,6 +70,18 @@ function bareOrigin(origin) {
   return u.origin;
 }
 
+// The WebSocket form of a bare http(s) origin: `http://h:p` -> `ws://h:p`,
+// `https://h` -> `wss://h` (same host and port, the matching secure/insecure
+// scheme). The yatfa Session pane's live stream (Action Cable) is a WebSocket to
+// the yatfa address; Chromium reports its handshake with the ws(s) scheme, so a
+// hook that only knows the http(s) form never sees it (WARDEN-2300). Null for
+// anything that is not a bare http(s) origin.
+function wsOrigin(origin) {
+  const o = bareOrigin(origin);
+  if (!o) return null;
+  return o.replace(/^http/, 'ws');
+}
+
 function paneUrl(origin, agentId) {
   const o = bareOrigin(origin);
   if (!o) return null;
@@ -111,7 +125,8 @@ function installPaneAuth(session, { origin, getToken } = {}) {
   }
   if (typeof getToken !== 'function') return false;
 
-  session.webRequest.onBeforeSendHeaders({ urls: [`${o}/*`] }, (details, callback) => {
+  const ws = wsOrigin(o);
+  session.webRequest.onBeforeSendHeaders({ urls: [`${o}/*`, `${ws}/*`] }, (details, callback) => {
     let done = false;
     const finish = (token) => {
       if (done) return;
@@ -119,7 +134,8 @@ function installPaneAuth(session, { origin, getToken } = {}) {
       const headers = { ...(details && details.requestHeaders ? details.requestHeaders : {}) };
       let sameOrigin = false;
       try {
-        sameOrigin = new URL(details.url).origin === o;
+        const reqOrigin = new URL(details.url).origin;
+        sameOrigin = reqOrigin === o || reqOrigin === ws;
       } catch {
         sameOrigin = false;
       }
@@ -299,6 +315,7 @@ async function preparePane({ request, agentId } = {}) {
 
 module.exports = {
   paneUrl,
+  wsOrigin,
   panePartition,
   preparePane,
   installPaneAuth,

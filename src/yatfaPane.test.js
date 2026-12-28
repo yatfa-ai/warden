@@ -7,6 +7,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
+import { WebSocket } from 'ws';
 import path from 'node:path';
 
 import { startYatfaStandIn, STAND_IN_TOKEN } from './yatfaStandIn.js';
@@ -77,7 +78,54 @@ describe('installPaneAuth', () => {
   test('registers a filter on the yatfa origin only and returns true', () => {
     const sess = fakeSession();
     assert.equal(pane.installPaneAuth(sess, { origin: ORIGIN, getToken: () => TOKEN }), true);
-    assert.deepEqual(sess.reg.filter, { urls: [`${ORIGIN}/*`] });
+    // The yatfa origin and its WebSocket form (https -> wss) — nothing else (WARDEN-2300).
+    assert.deepEqual(sess.reg.filter, { urls: [`${ORIGIN}/*`, 'wss://yatfa.example.com/*'] });
+  });
+
+  test('the filter for a plain-http origin names ws:// with the same host and port', () => {
+    const sess = fakeSession();
+    pane.installPaneAuth(sess, { origin: 'http://127.0.0.1:3000', getToken: () => TOKEN });
+    assert.deepEqual(sess.reg.filter, { urls: ['http://127.0.0.1:3000/*', 'ws://127.0.0.1:3000/*'] });
+  });
+
+  test('wsOrigin maps http->ws and https->wss and refuses anything that is not a bare http(s) origin', () => {
+    assert.equal(pane.wsOrigin('https://yatfa.example.com'), 'wss://yatfa.example.com');
+    assert.equal(pane.wsOrigin('http://127.0.0.1:3000'), 'ws://127.0.0.1:3000');
+    for (const bad of ['wss://yatfa.example.com', 'ftp://x', `${ORIGIN}/path`, '', null, undefined]) {
+      assert.equal(pane.wsOrigin(bad), null, String(bad));
+    }
+  });
+
+  test('a WebSocket handshake to the yatfa address (wss for https, ws for http) gets the bearer', async () => {
+    for (const [origin, wsUrl] of [
+      [ORIGIN, 'wss://yatfa.example.com/cable'],
+      ['http://127.0.0.1:3000', 'ws://127.0.0.1:3000/cable'],
+      ['https://yatfa.example.com:8443', 'wss://yatfa.example.com:8443/cable'],
+    ]) {
+      const sess = fakeSession();
+      pane.installPaneAuth(sess, { origin, getToken: () => TOKEN });
+      assert.equal((await runHook(sess, wsUrl)).Authorization, `Bearer ${TOKEN}`, wsUrl);
+    }
+  });
+
+  test('a WebSocket to a different scheme, host or port never gets the bearer (and a page-set Authorization is left alone)', async () => {
+    const cases = [
+      [ORIGIN, 'ws://yatfa.example.com/cable'],               // https origin: insecure ws is not its form
+      [ORIGIN, 'wss://yatfa.example.com:8443/cable'],         // other port
+      [ORIGIN, 'wss://other.example.com/cable'],              // other host
+      [ORIGIN, 'wss://yatfa.example.com.evil.com/cable'],     // lookalike
+      [ORIGIN, 'wss://yatfa.example.com@evil.com/cable'],     // userinfo trick
+      ['http://127.0.0.1:3000', 'wss://127.0.0.1:3000/cable'], // http origin: secure wss is not its form
+      ['http://127.0.0.1:3000', 'ws://127.0.0.1:3001/cable'],
+      ['http://127.0.0.1:3000', 'ws://localhost:3000/cable'],
+    ];
+    for (const [origin, wsUrl] of cases) {
+      const sess = fakeSession();
+      pane.installPaneAuth(sess, { origin, getToken: () => TOKEN });
+      const h = await runHook(sess, wsUrl, { Authorization: 'Bearer theirs' });
+      assert.equal(h.Authorization, 'Bearer theirs', wsUrl);
+      assert.equal(JSON.stringify(h).includes(TOKEN), false, wsUrl);
+    }
   });
 
   test('a request to the yatfa origin gets the bearer (sync and async token sources)', async () => {
@@ -457,5 +505,85 @@ describe('a real fetch through the installed header hook against the stand-in', 
     assert.equal(si.ledger.filter((e) => e.path.startsWith('/warden/agents/')).length, 7);
     assert.equal(si.ledger.at(-2).authorization, `Bearer ${STAND_IN_TOKEN}`);
     assert.equal(si.ledger[0].authorization, null);
+  });
+});
+
+// WARDEN-2300: Chromium reports a WebSocket handshake to the hook with the ws(s)
+// scheme. Drive a REAL handshake (the `ws` client) against the stand-in, whose
+// cable refuses an unauthenticated socket the way yatfa does, with exactly the
+// headers the hook produced for the ws:// URL.
+describe('a real WebSocket handshake through the installed header hook against the stand-in', () => {
+  function wsUrlOf(origin) { return `${origin.replace(/^http/, 'ws')}/cable`; }
+
+  // Open the socket with the hook's headers; resolve with the first Action Cable frame.
+  function firstFrame(url, headers) {
+    return new Promise((resolve, reject) => {
+      const sock = new WebSocket(url, 'actioncable-v1-json', { headers });
+      const timer = setTimeout(() => { sock.terminate(); reject(new Error('no frame')); }, 3000);
+      sock.on('message', (data) => { clearTimeout(timer); sock.close(); resolve(JSON.parse(data.toString('utf8'))); });
+      sock.on('error', (e) => { clearTimeout(timer); reject(e); });
+    });
+  }
+
+  test('with the hook the stream is accepted (welcome); without it the same handshake is refused (unauthorized)', async (t) => {
+    const yatfa = await startYatfaStandIn();
+    t.after(() => yatfa.stop());
+    const url = wsUrlOf(yatfa.origin);
+
+    // Control: no credential -> the stand-in disconnects the socket as unauthorized.
+    const bare = await firstFrame(url, {});
+    assert.equal(bare.type, 'disconnect');
+    assert.equal(bare.reason, 'unauthorized');
+
+    const sess = fakeSession();
+    pane.installPaneAuth(sess, { origin: yatfa.origin, getToken: () => STAND_IN_TOKEN });
+    // The hook must be consulted for the ws:// URL: it is in the registered filter.
+    assert.ok(sess.reg.filter.urls.includes(`${yatfa.origin.replace(/^http/, 'ws')}/*`));
+    const headers = await runHook(sess, url, {});
+    assert.equal(headers.Authorization, `Bearer ${STAND_IN_TOKEN}`);
+
+    const accepted = await firstFrame(url, headers);
+    assert.equal(accepted.type, 'welcome');
+    const hs = yatfa.ledger.filter((e) => e.upgrade);
+    assert.equal(hs.at(-1).authorization, `Bearer ${STAND_IN_TOKEN}`);
+    assert.equal(hs[0].authorization, null);
+  });
+
+  test('a ws handshake to another origin carries no credential and the stand-in on it refuses it', async (t) => {
+    const yatfa = await startYatfaStandIn();
+    const other = await startYatfaStandIn();
+    t.after(async () => { await yatfa.stop(); await other.stop(); });
+
+    const sess = fakeSession();
+    pane.installPaneAuth(sess, { origin: yatfa.origin, getToken: () => STAND_IN_TOKEN });
+    const otherUrl = wsUrlOf(other.origin);
+    const headers = await runHook(sess, otherUrl, {});
+    assert.equal(headers.Authorization, undefined);
+    const frame = await firstFrame(otherUrl, headers);
+    assert.equal(frame.type, 'disconnect');
+    assert.equal(other.ledger.filter((e) => e.upgrade).at(-1).authorization, null);
+  });
+
+  test('a handshake redirect to another origin: the hook runs again for the hop and gives it no bearer', async (t) => {
+    const yatfa = await startYatfaStandIn();
+    const other = await startYatfaStandIn();
+    t.after(async () => { await yatfa.stop(); await other.stop(); });
+    yatfa.redirectTo = other.origin;
+    yatfa.script({ cable: { outcome: 'redirect' } });
+
+    const sess = fakeSession();
+    pane.installPaneAuth(sess, { origin: yatfa.origin, getToken: () => STAND_IN_TOKEN });
+    const url = wsUrlOf(yatfa.origin);
+    const first = await runHook(sess, url, {});
+    // The stand-in answers the handshake with a 302 to the other origin.
+    const status = await new Promise((resolve) => {
+      const sock = new WebSocket(url, 'actioncable-v1-json', { headers: first, followRedirects: false });
+      sock.on('unexpected-response', (_req, res) => { res.resume(); resolve({ status: res.statusCode, location: res.headers.location }); });
+      sock.on('error', () => {});
+    });
+    assert.equal(status.status, 302);
+    // Hop 2 as Chromium would issue it: the hook re-runs with the redirect target (ws form).
+    const hop = await runHook(sess, status.location.replace(/^http/, 'ws'), {});
+    assert.equal(hop.Authorization, undefined);
   });
 });
