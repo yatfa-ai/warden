@@ -21,6 +21,7 @@ const SPECS = {
   '@/lib/yatfaAgents': './yatfaAgents.mjs',
   '@/lib/yatfaSessionPane': './yatfaSessionPane.mjs',
   '@/lib/useYatfaAgents': './useYatfaAgents.mjs',
+  '@/lib/uiStore': './uiStoreStub.mjs',
   '@/components/StatusDot': './statusDot.mjs',
   '@/components/ui/button': './ui.mjs',
   '@/components/ui/switch': './ui.mjs',
@@ -40,6 +41,8 @@ await load('src/lib/yatfaAgents.ts', 'yatfaAgents.mjs');
 await load('src/lib/yatfaSessionPane.ts', 'yatfaSessionPane.mjs');
 await load('src/lib/electron.ts', 'electron.mjs');
 writeFileSync(join(tmpDir, 'useYatfaAgents.mjs'), 'export function useYatfaAgents() { throw new Error("hook not under test"); }\n');
+// WARDEN-2307: the section reads its filter from the uiStore; the stub is never rendered through the hooks here.
+writeFileSync(join(tmpDir, 'uiStoreStub.mjs'), 'export function useYatfaAgentFilter() { throw new Error("store hook not under test"); }\nexport function useSetYatfaAgentFilter() { throw new Error("store hook not under test"); }\n');
 writeFileSync(join(tmpDir, 'statusDot.mjs'), `import { createElement as h } from 'react';
 export function StatusDot(p) { return h('i', { 'data-dot': '1', 'data-tone': p.tone, 'data-label': p.label }); }\n`);
 // Radix ui primitives (WARDEN-2303 filter controls) stubbed as plain elements.
