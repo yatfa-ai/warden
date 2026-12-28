@@ -4,7 +4,7 @@
 // Both share one shape; tmux.js switches between docker-exec and bare tmux by
 // whether `container` is set, and uses `session` for the tmux target.
 import { run, runWithPool, runLocalTmux, shellQuote } from './ssh.js';
-import { loadCatalog, stampCatalogActivity, stampCatalogCwd, stampCatalogRestoreCmd, clearCatalogRestoreCmd, normalizeRestoreCmd, isRestoreCmdClear, mutateCatalog } from './config.js';
+import { loadCatalog, stampCatalogActivity, stampCatalogCwd, stampCatalogRestoreCmd, clearCatalogRestoreCmd, normalizeRestoreCmd, isRestoreCmdClear, mutateCatalog, readClosedSessions, pruneClosedSessions } from './config.js';
 import { ROLES, parseContainerName, buildChat, sortChats, windowActivityToMs, parseDisplayProbe, agentTarget, paneTarget } from './chatMeta.js';
 // Re-export for any external consumer; the canonical home is now ./chatMeta.js.
 export { ROLES, parseContainerName, agentTarget };
@@ -564,7 +564,9 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
       let actives;
       if (host === LOCAL) {
         const { ok: probeOk, alive } = await (deps.localAliveSessions ?? localAliveSessions)();
-        actives = entries.map((e) => ({ e, active: probeOk ? alive.has(e.session) : false }));
+        // WARDEN-2305: a shell closed on purpose leaves the list (answered probe only).
+        const closedGone = await dropClosedLocalShells(entries, probeOk, alive, deps);
+        actives = entries.filter((e) => !closedGone.has(e.session)).map((e) => ({ e, active: probeOk ? alive.has(e.session) : false }));
       } else {
         actives = (await discoverManualFn(host, entries, cfg, { activity: opts.activity })).map((e) => ({ e, active: e.active }));
       }
@@ -694,6 +696,34 @@ async function gcDeadTemporaryEntries(host, deadEntries) {
   }
 }
 
+// WARDEN-2305 (roadmap WARDEN-2231 "Closed is not dead"): drop saved LOCAL shells
+// the user ended on purpose. A shell armed at spawn (tmux.js) leaves its name in
+// the closed-sessions marker when its session ends inside a living tmux server; a
+// session lost with the server never does, so it keeps listing as stopped and
+// stays restorable. An entry is dropped only when the marker names it AND the
+// probe ANSWERED (`probeOk`) AND the session is not alive AND the entry has no
+// `cmd` — a command that crashed must stay restorable. Callers pass the entries
+// of ONE local probe; returns the set of dropped session names (already gone from
+// the catalog). Best-effort: a failure never breaks the discovery that called it.
+async function dropClosedLocalShells(entries, probeOk, alive, deps) {
+  const dropped = new Set();
+  if (!probeOk || !entries.length) return dropped;
+  try {
+    const closed = await (deps.readClosedSessions ?? readClosedSessions)();
+    if (!closed.size) return dropped;
+    const dead = entries.filter((e) => !e.cmd && closed.has(e.session) && !alive.has(e.session));
+    await gcDeadTemporaryEntries(LOCAL, dead);
+    for (const d of dead) dropped.add(d.session);
+    // Marker lines for sessions the catalog no longer holds (just dropped, or
+    // removed by other means) have nothing left to say.
+    const keep = new Set(entries.filter((e) => !dropped.has(e.session)).map((e) => e.session));
+    await (deps.pruneClosedSessions ?? pruneClosedSessions)(keep);
+  } catch (err) {
+    console.warn('Failed to drop closed local shells:', err instanceof Error ? err.message : String(err));
+  }
+  return dropped;
+}
+
 // Disk-only catalog list — ZERO ssh. Used for the instant initial /api/chats in lazy mode.
 export async function catalogChats(cfg) {
   const pins = new Set(cfg.pins || []);
@@ -735,7 +765,9 @@ export async function discoverHost(host, cfg, deps = {}) {
     const deadTemps = probeOk ? entries.filter((e) => e.temporary && !alive.has(e.session)) : [];
     await gcDeadTemporaryEntries(host, deadTemps);
     const deadTempSessions = new Set(deadTemps.map((d) => d.session));
-    const objs = entries.filter((e) => !deadTempSessions.has(e.session)).map((e) => ({
+    // WARDEN-2305: a shell closed on purpose leaves the list too (answered probe only).
+    const closedGone = await dropClosedLocalShells(entries.filter((e) => !deadTempSessions.has(e.session)), probeOk, alive, deps);
+    const objs = entries.filter((e) => !deadTempSessions.has(e.session) && !closedGone.has(e.session)).map((e) => ({
       e, o: toCatalogChat(LOCAL, e, alive.has(e.session), null),
     })).map((x) => x.o);
     await Promise.all(objs.filter((o) => o.active).map((o) =>

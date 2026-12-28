@@ -3,13 +3,16 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { deriveDefaults, migrateConfig } from './config-schema.js';
-import { atomicWriteJson, readJsonDefensive, readJsonDefensiveSync } from './persist.js';
+import { atomicWriteJson, atomicWrite, readTextIfExists, readJsonDefensive, readJsonDefensiveSync } from './persist.js';
 import { createGlobalChain } from './chainMutex.js';
 
 export const dir = path.join(os.homedir(), '.yatfa-warden');
 export const configPath = path.join(dir, 'config.json');
 export const cachePath = path.join(dir, 'cache.json');
 export const catalogPath = path.join(dir, 'chats.json'); // user-defined manual chats
+// Sessions that ended INSIDE a living tmux server (WARDEN-2305) — one name per
+// line, appended by the tmux session-closed hook armed at spawn (tmux.js).
+export const closedSessionsPath = path.join(dir, 'closed-sessions');
 
 // DEFAULTS is derived from the single CONFIG_FIELDS registry in config-schema.js
 // (WARDEN-773). Each preference's default + type + exposure + GET/PUT guard is
@@ -153,6 +156,58 @@ export function mutateCatalog(fn) {
     if (next) await saveCatalog(next);
     return next;
   });
+}
+
+// ---- closed-session marker (WARDEN-2305) ----
+//
+// A shell the user ends on purpose (`exit`, Ctrl-D, kill-session) fires the tmux
+// `session-closed` hook armed at spawn, which appends the session name to
+// `closed-sessions`. A session lost WITH its tmux server (reboot, killed server)
+// fires nothing, so its name never lands here and the saved chat stays restorable.
+// Discovery (chats.js) reads this set to tell "closed" from "lost".
+//
+// The hook appends from a tmux-spawned shell, outside this process; the helpers
+// below rewrite the file and so are serialized against each other only. An append
+// that lands inside a rewrite can be lost, which fails safe: the closed shell
+// merely stays listed as stopped, exactly as before.
+const closedMutex = createGlobalChain();
+
+function parseClosedSessions(text) {
+  return new Set(String(text || '').split('\n').map((l) => l.trim()).filter(Boolean));
+}
+
+// The set of closed session names. A missing or unreadable file is an empty set.
+export async function readClosedSessions(file = closedSessionsPath) {
+  try {
+    return parseClosedSessions(await readTextIfExists(file));
+  } catch {
+    return new Set();
+  }
+}
+
+// Rewrite the marker keeping only the lines `keep(name)` accepts. Skips the write
+// when nothing would change, so a quiet poll never touches disk.
+function filterClosedSessions(file, keep) {
+  return closedMutex.run(async () => {
+    const text = await readTextIfExists(file);
+    if (text == null) return false;
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+    const kept = lines.filter(keep);
+    if (kept.length === lines.length) return false;
+    await atomicWrite(file, kept.length ? kept.join('\n') + '\n' : '');
+    return true;
+  });
+}
+
+// Forget one session's close (a restored chat must not inherit an old one).
+export function clearClosedSession(session, file = closedSessionsPath) {
+  return filterClosedSessions(file, (name) => name !== session);
+}
+
+// Drop marker lines whose session has no catalog entry: `keepSessions` is the set
+// of local catalog session names still present.
+export function pruneClosedSessions(keepSessions, file = closedSessionsPath) {
+  return filterClosedSessions(file, (name) => keepSessions.has(name));
 }
 
 // Stamp a catalog entry's last-known activity timestamp (WARDEN-245). A closed
