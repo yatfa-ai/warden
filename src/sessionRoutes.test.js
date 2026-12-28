@@ -85,7 +85,7 @@ process.env.CLAUDE_CODE_EXECPATH = claudeStub;
 const { createSessionRouter } = await import('./sessionRoutes.js');
 const { loadCatalog, saveCatalog, stampCatalogCwd } = await import('./config.js');
 const { readEvents } = await import('./activity.js');
-const { buildRestorePromptArgv, buildFolderNoticeArgv } = await import('./restorePrompt.js');
+const { buildRestorePromptArgv, buildFolderNoticeArgv, buildOwnCmdArgv } = await import('./restorePrompt.js');
 
 const LOCAL = '(local)';
 const REMOTE = 'user@other.example';
@@ -464,15 +464,25 @@ describe('POST /api/respawn', () => {
     assert.equal(argv[5], '/tmp', 'the recorded folder rides as $2');
   });
 
-  it('WARDEN-2242: no cwd, or a non-empty cmd, respawn exactly as before (no wrapper argv)', async () => {
+  it('WARDEN-2242: a chat with no cwd respawns exactly as before (no wrapper argv), with or without its own cmd', async () => {
     chatsById.a = tmuxChat('a', { cmd: '', cwd: '' });
     chatsById.b = tmuxChat('b', { cmd: '', cwd: '', restoreCmd: '   ' });
-    chatsById.c = tmuxChat('c', { cmd: 'bash', cwd: '/tmp', restoreCmd: 'claude --resume' });
+    chatsById.c = tmuxChat('c', { cmd: 'bash -l', cwd: '', restoreCmd: 'claude --resume' });
     for (const id of ['a', 'b', 'c']) assert.equal((await post('/api/respawn', { id })).status, 200, id);
     const ns = callsOf('new-session');
     assert.deepEqual(ns[0], ['new-session', '-d', '-s', 'a', '-x', '120', '-y', '32']);
     assert.deepEqual(ns[1], ['new-session', '-d', '-s', 'b', '-x', '120', '-y', '32']);
-    assert.deepEqual(ns[2], ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/tmp', 'bash']);
+    assert.deepEqual(ns[2], ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', 'bash', '-l']);
+  });
+
+  it('WARDEN-2302: a chat with its own cmd AND a cwd respawns into the own-cmd wrapper argv (cwd kept; restoreCmd ignored)', async () => {
+    chatsById.c = tmuxChat('c', { cmd: 'bash', cwd: '/tmp', restoreCmd: 'claude --resume' });
+    assert.equal((await post('/api/respawn', { id: 'c' })).status, 200);
+    const argv = buildOwnCmdArgv('/tmp', ['bash'], 'bash');
+    assert.deepEqual(argv.slice(4), ['/tmp', 'bash', 'bash']);
+    const expected = ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/tmp', ...argv]
+      .map((a) => `${a}\x1f`).join('');
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes(expected), 'new-session got the own-cmd wrapper argv after -c cwd');
   });
 
   it('WARDEN-2264: a chat whose restoreCmd was cleared respawns with no prompt argv (the folder notice, WARDEN-2293)', async () => {
@@ -502,8 +512,11 @@ describe('POST /api/respawn', () => {
     assert.equal(r.status, 200);
     const order = subcommands();
     assert.ok(order.indexOf('kill-session') < order.indexOf('new-session'), order.join(','));
-    assert.deepEqual(tmuxArgs('new-session'),
-      ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/work', claudeStub, '--flag', 'value']);
+    // The wrapper script is multi-line, so compare the raw shim log text.
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes(
+      ['new-session', '-d', '-s', 'c', '-x', '120', '-y', '32', '-c', '/work',
+        ...buildOwnCmdArgv('/work', [claudeStub, '--flag', 'value'], 'claude --flag value')]
+        .map((a) => `${a}\x1f`).join('')));
   });
 
   it('500s with the tmux error when new-session fails', async () => {
@@ -580,6 +593,15 @@ describe('POST /api/respawn-stopped (WARDEN-2246)', () => {
     const argv = buildRestorePromptArgv('echo hi', '/tmp');
     assert.ok(fs.readFileSync(logFile, 'utf8').includes(
       ['new-session', '-d', '-s', 'dead-restore', '-x', '120', '-y', '32', '-c', '/tmp', ...argv].map((a) => `${a}\x1f`).join('')));
+  });
+
+  it('WARDEN-2302: a dead chat with its own cmd and a cwd is respawned through the own-cmd wrapper', async () => {
+    await saveCatalog([entry('dead-own', { cmd: 'mytool --x', cwd: '/tmp' })]);
+    const r = await post('/api/respawn-stopped', { host: LOCAL });
+    assert.deepEqual(r.body.restored, [`${LOCAL}:dead-own`]);
+    const argv = buildOwnCmdArgv('/tmp', ['mytool', '--x'], 'mytool --x');
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes(
+      ['new-session', '-d', '-s', 'dead-own', '-x', '120', '-y', '32', '-c', '/tmp', ...argv].map((a) => `${a}\x1f`).join('')));
   });
 
   it('with no host in the body it covers every host; with a host it covers only that host', async () => {

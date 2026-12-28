@@ -57,3 +57,36 @@ export function buildFolderNoticeArgv(cwd) {
   if (typeof cwd !== 'string' || !cwd) return null;
   return ['sh', '-c', FOLDER_NOTICE_SCRIPT, 'warden-restore', cwd];
 }
+
+// WARDEN-2302: the own-command sibling. A chat with its OWN command (a `claude`
+// chat made by /api/spawn or /api/resume) whose saved folder is gone would be
+// started by tmux in the home directory with no notice (same WARDEN-2276
+// hazard), so the user believes the agent is back in the repo. Positional
+// parameters: $1 the recorded folder, $2 the command as the user typed it (for
+// display only), $3.. the command argv. Nothing is ever script text.
+// Healthy path (folder exists): no prompt, `exec "$@"` runs the program exactly
+// as it would have run unwrapped. Missing folder: say so, ask, and run the
+// program only on y/yes; anything else ends in an ordinary shell. An exec of a
+// missing binary kills the session, so the caller's hasSession check still
+// reports "failed to start".
+export const OWN_CMD_SCRIPT = [
+  'if [ -n "$1" ] && [ ! -d "$1" ]; then',
+  '  printf \'Its folder is gone:\\n  %s\\nThis shell started in:\\n  %s\\n\' "$1" "$(pwd)"',
+  '  printf \'This chat was running:\\n  %s\\nRun it here instead? [y/N] \' "$2"',
+  '  IFS= read -r answer',
+  '  case "$answer" in',
+  '    [yY]|[yY][eE][sS]) shift 2; exec "$@" ;;',
+  '  esac',
+  '  exec "${SHELL:-sh}"',
+  'fi',
+  'shift 2',
+  'exec "$@"',
+].join('\n');
+
+// Pure: null when there is no folder to check (empty or non-string cwd) or no
+// command to run (empty or non-array argv) — the caller then spawns unwrapped.
+export function buildOwnCmdArgv(cwd, cmdArgv, display) {
+  if (typeof cwd !== 'string' || !cwd) return null;
+  if (!Array.isArray(cmdArgv) || cmdArgv.length === 0) return null;
+  return ['sh', '-c', OWN_CMD_SCRIPT, 'warden-restore', cwd, typeof display === 'string' ? display : cmdArgv.join(' '), ...cmdArgv];
+}

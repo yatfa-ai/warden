@@ -2,7 +2,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { buildRestorePromptArgv, RESTORE_PROMPT_SCRIPT, buildFolderNoticeArgv, FOLDER_NOTICE_SCRIPT } from './restorePrompt.js';
+import { buildRestorePromptArgv, RESTORE_PROMPT_SCRIPT, buildFolderNoticeArgv, FOLDER_NOTICE_SCRIPT, buildOwnCmdArgv, OWN_CMD_SCRIPT } from './restorePrompt.js';
 import { spawn } from './tmux.js';
 import { runLocalTmux } from './ssh.js';
 import { pollUntil } from './testWait.js';
@@ -105,6 +105,53 @@ describe('tmux spawn() with chat.argv (WARDEN-2242)', () => {
       ['new-session', '-d', '-s', 's', '-x', '120', '-y', '32', '-c', '/w', 'bash', '-l']);
     assert.deepEqual(await run({ host: '(local)', session: 's', cwd: '', cmd: '' }),
       ['new-session', '-d', '-s', 's', '-x', '120', '-y', '32']);
+  });
+});
+
+describe('buildOwnCmdArgv (WARDEN-2302)', () => {
+  it('is null for an empty or non-string cwd, or an empty / non-array argv', () => {
+    for (const bad of ['', undefined, null, 42, {}]) assert.equal(buildOwnCmdArgv(bad, ['x'], 'x'), null, String(bad));
+    for (const bad of [[], undefined, null, 'x']) assert.equal(buildOwnCmdArgv('/tmp', bad, 'x'), null, String(bad));
+  });
+
+  it('a hostile cwd, display and command arrive verbatim as positional elements, never in the script text', () => {
+    const cmd = ['echo', NASTY, `it's "q" $(touch /tmp/pwn4)`];
+    const argv = buildOwnCmdArgv(NASTY_CWD, cmd, NASTY);
+    assert.deepEqual(argv.slice(0, 4), ['sh', '-c', OWN_CMD_SCRIPT, 'warden-restore']);
+    assert.deepEqual(argv.slice(4), [NASTY_CWD, NASTY, ...cmd]);
+    assert.ok(!argv[2].includes('pwn'), 'script text is fixed');
+  });
+
+  // The script run at sh level. SHELL=/bin/true makes the fallback shell exit at once.
+  const run = (cwd, cmd, display, input) => execFileSync('sh', buildOwnCmdArgv(cwd, cmd, display).slice(1), {
+    encoding: 'utf8', cwd: '/', input, env: { ...process.env, SHELL: '/bin/true' },
+  });
+
+  it('an existing folder runs the program with NO prompt text', () => {
+    assert.equal(run('/tmp', ['echo', 'ran-ok'], 'echo ran-ok', ''), 'ran-ok\n');
+  });
+
+  it('a missing folder + n or empty shows the notice and does NOT run the program', () => {
+    const gone = `/nonexistent/warden-2302-${process.pid}`;
+    for (const answer of ['n\n', '\n', '']) {
+      const out = run(gone, ['echo', 'ran-ok'], 'echo ran-ok', answer);
+      assert.equal(out, `Its folder is gone:\n  ${gone}\nThis shell started in:\n  /\nThis chat was running:\n  echo ran-ok\nRun it here instead? [y/N] `);
+      assert.ok(!/^ran-ok$/m.test(out), JSON.stringify(answer));
+    }
+  });
+
+  it('a missing folder + y or yes runs the program', () => {
+    for (const answer of ['y\n', 'yes\n', 'Y\n']) {
+      const out = run(`/nonexistent/warden-2302-${process.pid}`, ['echo', 'ran-ok'], 'echo ran-ok', answer);
+      assert.ok(/\[y\/N\] ran-ok\n$/.test(out), JSON.stringify(answer));
+    }
+  });
+
+  it('a hostile cwd and command execute nothing', () => {
+    const marker = `/tmp/pwn4-${process.pid}`;
+    const out = run(`/nonexistent/$(touch ${marker}) ; touch ${marker}`, ['echo', `$(touch ${marker})`], `$(touch ${marker})`, 'n\n');
+    assert.ok(out.includes('Its folder is gone'));
+    assert.ok(!fs.existsSync(marker));
   });
 });
 
@@ -219,5 +266,47 @@ describe('folder notice (real local tmux, WARDEN-2293)', { skip: !tmuxPresent &&
     const out = await pane(s);
     assert.ok(!/Its folder is gone|This shell started in/.test(out));
     assert.ok(out.includes(`here=${fs.realpathSync(dir)}`));
+  });
+});
+
+describe('own-cmd wrapper (real local tmux, WARDEN-2302)', { skip: !tmuxPresent && 'tmux not installed' }, () => {
+  const tag = `${process.pid}-${Math.random().toString(36).slice(2, 6)}`;
+  const sessions = [];
+  after(async () => { for (const s of sessions) { try { await runLocalTmux(['kill-session', '-t', s]); } catch { /* best effort */ } } });
+
+  async function start(name, cwd, marker) {
+    const session = `warden-test-owncmd-${name}-${tag}`;
+    sessions.push(session);
+    // sleep keeps the pane alive after the marker prints, so it can be captured.
+    const cmd = `echo OWNCMD-${marker}`;
+    const chat = { host: '(local)', session, cwd, cmd, argv: buildOwnCmdArgv(cwd, ['sh', '-c', `echo OWNCMD-${marker}; sleep 30`], cmd) };
+    for (let i = 0; i < 10; i++) {
+      try { await spawn(chat, {}); } catch { /* retry */ }
+      if ((await runLocalTmux(['has-session', '-t', session])).ok) return session;
+      await new Promise((r) => setTimeout(r, 100 * (i + 1)));
+    }
+    throw new Error(`could not start ${session}`);
+  }
+  const pane = async (s) => (await runLocalTmux(['capture-pane', '-p', '-t', s])).stdout;
+  const ran = async (s, marker) => (await pane(s)).split('\n').some((l) => l.trim() === `OWNCMD-${marker}`);
+
+  it('a deleted folder: notice shown, program not run until y', async () => {
+    const gone = `/nonexistent/warden-2302-${tag}`;
+    const no = await start('no', gone, 'NO');
+    await pollUntil(async () => /Run it here instead\? \[y\/N\]/.test(await pane(no)), { what: 'the prompt', timeout: 8000 });
+    const out = await pane(no);
+    assert.ok(out.includes('Its folder is gone') && out.includes(gone));
+    assert.ok(!(await ran(no, 'NO')), 'the program has not run');
+
+    const yes = await start('yes', gone, 'YES');
+    await pollUntil(async () => /Run it here instead\? \[y\/N\]/.test(await pane(yes)), { what: 'the prompt', timeout: 8000 });
+    await runLocalTmux(['send-keys', '-t', yes, 'y', 'Enter']);
+    await pollUntil(() => ran(yes, 'YES'), { what: 'the program output after y', timeout: 8000 });
+  });
+
+  it('an existing folder runs the program with no prompt', async () => {
+    const s = await start('there', '/tmp', 'THERE');
+    await pollUntil(() => ran(s, 'THERE'), { what: 'the program output', timeout: 8000 });
+    assert.ok(!/Run it here instead|Its folder is gone/.test(await pane(s)));
   });
 });
