@@ -38,3 +38,13 @@ test('the expanded tile is overlaid inside the SAME wrapper element, so its iden
 test('expanding does not change the grid templates (the hidden panes keep their size)', () => {
   assert.ok(!/effectiveMax\s*\?\s*'minmax/.test(resize), 'templates must not branch on effectiveMax');
 });
+
+test('the grid keeps the SAME overflow while expanded (a scrollbar change would resize the hidden panes)', () => {
+  assert.ok(!/effectiveMax \? 'overflow-hidden'/.test(grid), 'overflow-hidden drops a classic horizontal scrollbar and grows every row track');
+  assert.match(grid, /overflow-x-auto ease-in-out/);
+});
+
+test('the scroll position is pinned while a pane is expanded', () => {
+  assert.match(grid, /onScroll=\{pinExpandedScroll\}/);
+  assert.match(grid, /pinnedScroll\.current = effectiveMax && g/);
+});

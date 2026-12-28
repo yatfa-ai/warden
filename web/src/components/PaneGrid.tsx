@@ -419,13 +419,23 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
   // WARDEN-2309: the expanded pane is absolutely positioned over the grid's
   // scrollable area, which starts at the grid's scroll origin. In a side-by-side
   // grid that overflows horizontally, shift it by the scroll offset at the moment
-  // of expanding so it covers what the user is looking at; the grid is held at that
-  // offset (overflow hidden, below) until the pane is restored.
+  // of expanding so it covers what the user is looking at. The grid keeps its
+  // `overflow-x-auto` while expanded (switching to overflow-hidden would drop a
+  // classic horizontal scrollbar, grow every row track and so resize the hidden
+  // panes' sessions); instead the scroll position is pinned at that offset until
+  // the pane is restored.
   const [expandOffset, setExpandOffset] = useState({ x: 0, y: 0 });
+  const pinnedScroll = useRef<{ x: number; y: number } | null>(null);
   useLayoutEffect(() => {
     const g = gridRef.current;
-    setExpandOffset(effectiveMax && g ? { x: g.scrollLeft, y: g.scrollTop } : { x: 0, y: 0 });
+    pinnedScroll.current = effectiveMax && g ? { x: g.scrollLeft, y: g.scrollTop } : null;
+    setExpandOffset(pinnedScroll.current ?? { x: 0, y: 0 });
   }, [effectiveMax, gridRef]);
+  const pinExpandedScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const pin = pinnedScroll.current;
+    const g = e.currentTarget;
+    if (pin && (g.scrollLeft !== pin.x || g.scrollTop !== pin.y)) { g.scrollLeft = pin.x; g.scrollTop = pin.y; }
+  };
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -443,8 +453,8 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
         {n === 0 ? (
           <div className="text-xs text-muted-foreground p-8 text-center">click a chat to open a live pane</div>
         ) : (
-          <div data-pane-grid ref={gridRef}
-            className={`relative grid gap-2 compact:gap-1 h-full min-h-0 ${effectiveMax ? 'overflow-hidden' : 'overflow-x-auto'} ease-in-out ${dragging ? '' : 'transition-all duration-200'}`}
+          <div data-pane-grid ref={gridRef} onScroll={pinExpandedScroll}
+            className={`relative grid gap-2 compact:gap-1 h-full min-h-0 overflow-x-auto ease-in-out ${dragging ? '' : 'transition-all duration-200'}`}
             style={{ gridTemplateColumns: colTpl, gridTemplateRows: rowTpl }}>
             {tiles.map((t) => {
               const chat = chats.find((c) => (c.key || c.id) === t.id);
