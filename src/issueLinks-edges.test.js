@@ -4,7 +4,7 @@
 // refusal (array coercion would otherwise slip through), and the per-project
 // dedupe keys.
 //
-// Run: node --test src/issueLinks-edges.test.js
+// Run: npm test -- src/issueLinks-edges.test.js
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

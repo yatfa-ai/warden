@@ -1,7 +1,7 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';
 import { createChatCatalogCache } from './chatCatalog.js';
-import { deferred } from './testGate.js';
+import { deferred, within } from './testGate.js';
 
 /**
  * The in-memory chat catalogue owner — WARDEN-1206.
@@ -195,7 +195,7 @@ describe('createChatCatalogCache — the in-memory catalogue owner (WARDEN-1206)
       assert.strictEqual(cache.hostState('h1').checking, true, 'in flight → checking');
       assert.strictEqual(cache.hostState('h1').known, false, 'in flight is not yet an answer');
       gate.resolve();
-      await p;
+      await within(p, 'the refresh to settle once its discover gate released');
       assert.strictEqual(cache.hostState('h1').checking, false, 'settled → no longer checking');
     });
 

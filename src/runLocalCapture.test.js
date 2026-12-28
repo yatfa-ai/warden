@@ -36,7 +36,7 @@ import { runLocalCapture, runGit } from './gitRoutes.js';
  * adversarial order reproduces the race DETERMINISTICALLY on every machine, where a
  * real subprocess only reproduces it under heavy, machine-dependent concurrency.
  *
- * Run: node --test src/runLocalCapture.test.js   (or `node --test src`)
+ * Run: npm test -- src/runLocalCapture.test.js   (or `npm test`)
  */
 
 // A minimal ChildProcess stand-in: stdout/stderr are EventEmitters the production code

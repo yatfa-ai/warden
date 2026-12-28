@@ -83,10 +83,10 @@ node scripts/dev.mjs build clean
 Run tests with proper filtering and error handling.
 
 ```bash
-# Run full test suite
+# Run full test suite (same as `npm test`: per-test 30s, per-file 120s, whole-run 240s limits)
 node scripts/dev.mjs test run
 
-# Run specific test file
+# Run specific test file (same runner and limits; equivalent to `npm test -- <path>`)
 node scripts/dev.mjs test file <path>
 
 # Run smoke tests

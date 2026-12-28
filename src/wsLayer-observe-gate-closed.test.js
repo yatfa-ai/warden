@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import { WebSocket } from 'ws';
+import { within } from './testGate.js';
 
 /**
  * WARDEN-1893 — the /api/observe `gate` (send_directive approval) must not park forever
@@ -19,12 +20,11 @@ import { WebSocket } from 'ws';
  * HOME is redirected BEFORE the dynamic imports (sessions.js freezes its dir at import).
  */
 
-const LLM_DELAY_MS = 300;
+const LLM_DELAY_MS = 120; // > the 50ms early close, so the socket still closes BEFORE the LLM answers
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const withTimeout = (p, ms, label) => Promise.race([
-  p,
-  new Promise((_, rej) => setTimeout(() => rej(new Error(`timed out after ${ms}ms: ${label}`)), ms)),
-]);
+// WARDEN-2299: bounded await via the shared helper (it CLEARS its timer; the old inline
+// race left a 4s timer alive after the test and held the file open ~4s past its last test).
+const withTimeout = (p, ms, label) => within(p, label, ms);
 
 describe('WARDEN-1893 — observe gate on a closed socket does not wedge the per-sid chain', () => {
   let httpServer, port, llmServer, saved, tempHome, deleteSession;

@@ -16,7 +16,7 @@
 // agentState.js is dependency-free (no fs/ssh/llm/node-pty), so it imports cleanly
 // under `node --test` with no HOME/PATH shenanigans.
 //
-// Run: node --test src/agentState.test.js   (or auto-discovered by `npm test`)
+// Run: npm test -- src/agentState.test.js   (or auto-discovered by `npm test`)
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyPane, stripAnsi, SUMM_ERROR_RE, SUMM_WAITING_RE, SUMM_BLOCKED_RE, matchWatchPatterns, sanitizeWatchPatterns, inferGoal } from './agentState.js';

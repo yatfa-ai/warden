@@ -17,7 +17,7 @@
 // Run: node menu-template.test.mjs   (or: npm test, from web/)
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const { buildMenuTemplate, flattenMenuItems, windowNeedsRestore, REACHABILITY_EXEMPT } = require('../electron/menu-template.cjs');

@@ -35,7 +35,7 @@ import { run, runLocalTmux } from './ssh.js';
  * read_chat, and cli.js. `res.json` passes the string through unchanged and
  * U+FFFD is valid JSON, so the corruption is silent all the way to the user.
  *
- * Run: node --test src/sshEncoding.test.js   (or `node --test src`)
+ * Run: npm test -- src/sshEncoding.test.js   (or `npm test`)
  */
 
 // A `capture-pane -e`-like payload: box-drawing borders (3-byte), a 4-byte

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'node:test';
 
 const libDir = resolve(dirname(fileURLToPath(import.meta.url)), 'src/lib');
 const p = join(libDir, 'updateBanner.ts');

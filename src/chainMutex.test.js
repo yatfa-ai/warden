@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { createKeyedChain, createGlobalChain } from './chainMutex.js';
-import { deferred } from './testGate.js';
+import { deferred, within } from './testGate.js';
 
 // WARDEN-1870 — pins for the shared chain-mutex module. The four predecessor
 // chains (persist.js writeQueues, config.js catalogChain, collections.js
@@ -38,8 +38,8 @@ describe('createKeyedChain', () => {
     // p2 must NOT have started while p1 is still in flight.
     assert.deepStrictEqual(order, ['1-start']);
     gate.resolve();
-    assert.strictEqual(await p1, 'r1');
-    assert.strictEqual(await p2, 'r2');
+    assert.strictEqual(await within(p1, 'the released first call', 5000), 'r1');
+    assert.strictEqual(await within(p2, 'the queued second call to run after the first', 5000), 'r2');
     assert.deepStrictEqual(order, ['1-start', '1-end', '2-start']);
   });
 
@@ -52,9 +52,9 @@ describe('createKeyedChain', () => {
     });
     const free = chain.run('fast', () => 'fast');
     // The unrelated key completes while 'slow' is still blocked.
-    assert.strictEqual(await free, 'fast');
+    assert.strictEqual(await within(free, "the unrelated key to complete while 'slow' is blocked", 5000), 'fast');
     gate.resolve();
-    assert.strictEqual(await blocked, 'slow');
+    assert.strictEqual(await within(blocked, "the released 'slow' call", 5000), 'slow');
   });
 
   it('isolates a predecessor failure: the next same-key call still runs and succeeds', async () => {
@@ -88,11 +88,11 @@ describe('createKeyedChain', () => {
     await settle();
     assert.strictEqual(chain.pending(), 2);
     g1.resolve();
-    await p1;
+    await within(p1, 'f1 after its gate released', 5000);
     await settle(); // let f1's tail cleanup run
     assert.strictEqual(chain.pending(), 1); // f1 dropped, f2 still in flight
     g2.resolve();
-    await p2;
+    await within(p2, 'f2 after its gate released', 5000);
     await settle();
     assert.strictEqual(chain.pending(), 0);
   });
@@ -105,7 +105,7 @@ describe('createKeyedChain', () => {
     await settle();
     assert.strictEqual(chain.pending(), 1); // 'k' queued or in flight, counted once
     gate.resolve();
-    await Promise.all([p1, p2]);
+    await within(Promise.all([p1, p2]), 'both queued calls after the gate released', 5000);
     await settle();
     assert.strictEqual(chain.pending(), 0);
   });
@@ -125,8 +125,8 @@ describe('createGlobalChain', () => {
     await settle();
     assert.deepStrictEqual(order, ['1-start']); // p2 blocked behind p1
     gate.resolve();
-    await p1;
-    await p2;
+    await within(p1, 'the first global call after its gate released', 5000);
+    await within(p2, 'the second global call queued behind it', 5000);
     assert.deepStrictEqual(order, ['1-start', '1-end', '2-start']);
   });
 

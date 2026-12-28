@@ -43,7 +43,7 @@ import { run } from './ssh.js';
  * right tool precisely because the adversarial 'exit'-before-final-'data' order
  * can't be reproduced by a real subprocess on every host.
  *
- * Run: node --test src/sshRun.test.js   (or `node --test src`)
+ * Run: npm test -- src/sshRun.test.js   (or `npm test`)
  */
 
 // A minimal ChildProcess stand-in: stdout/stderr are EventEmitters the production code
