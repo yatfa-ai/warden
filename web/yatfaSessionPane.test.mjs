@@ -55,11 +55,43 @@ export const DropdownMenuContent = ({ children }) => h('div', { role: 'menu' }, 
 export const DropdownMenuCheckboxItem = ({ children, checked, onSelect, onCheckedChange, ...p }) => h('div', { role: 'menuitemcheckbox', 'aria-checked': String(!!checked), ...p }, children);
 `);
 await load('src/components/sidebar/YatfaAgentsSection.tsx', 'YatfaAgentsSection.mjs');
+// WARDEN-2321: render the real tile. A static render never runs effects, so the tile would sit in its
+// 'preparing' state; a react shim seeds the one `useState({ kind: 'preparing' })` as 'ready' (and the pane view
+// as already access-ended when asked) — everything else is real React.
+writeFileSync(join(tmpDir, 'reactShim.mjs'), `import * as R from 'react';
+export * from 'react';
+export const seed = { pane: null };
+export function useState(init) {
+  if (init && init.kind === 'preparing') return [{ kind: 'ready', src: 'https://yatfa.example/warden/agents/x/session', partition: 'yatfa-pane:x' }, () => {}];
+  if (seed.pane && typeof init === 'function') { const v = init(); if (v && typeof v === 'object' && 'accessEnded' in v) return [{ ...v, accessEnded: seed.pane }, () => {}]; }
+  return R.useState(init);
+}
+export default R;
+`);
+writeFileSync(join(tmpDir, 'tileStubs.mjs'), `export const prepareYatfaPane = async () => ({ ok: false, reason: 'failed' });
+export const getThemeById = () => ({ mode: 'dark' });
+export const useResolvedThemeId = () => 'dark';
+export const useTerminalFontSize = () => 14;
+`);
+{
+  const p2 = resolve(__dirname, 'src/components/YatfaSessionTile.tsx');
+  const { code } = await transformWithOxc(readFileSync(p2, 'utf8'), p2, {});
+  let out = code;
+  for (const [spec, to] of [['react', './reactShim.mjs'], ['@/lib/electron', './tileStubs.mjs'], ['@/lib/themes', './tileStubs.mjs'], ['@/lib/uiStore', './tileStubs.mjs'],
+    ['@/lib/yatfaPaneOutbound', './yatfaPaneOutbound.mjs'], ['@/lib/dnd', './dnd.mjs'], ['@/lib/yatfaPaneMessages', './yatfaPaneMessages.mjs']]) {
+    for (const q of ["'", '"']) out = out.replaceAll(`${q}${spec}${q}`, `'${to}'`);
+  }
+  out = rewrite(out);
+  writeFileSync(join(tmpDir, 'YatfaSessionTile.mjs'), out);
+  for (const [src, name] of [['src/lib/yatfaPaneOutbound.ts', 'yatfaPaneOutbound.mjs'], ['src/lib/dnd.ts', 'dnd.mjs'], ['src/lib/yatfaPaneMessages.ts', 'yatfaPaneMessages.mjs']]) await load(src, name);
+}
 
 const L = await import(join(tmpDir, 'yatfaAgents.mjs'));
 const P = await import(join(tmpDir, 'yatfaSessionPane.mjs'));
 const E = await import(join(tmpDir, 'electron.mjs'));
 const V = await import(join(tmpDir, 'YatfaAgentsSection.mjs'));
+const T = await import(join(tmpDir, 'YatfaSessionTile.mjs'));
+const RS = await import(join(tmpDir, 'reactShim.mjs'));
 const read = (rel) => readFileSync(resolve(__dirname, rel), 'utf8');
 
 const A1 = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -192,3 +224,67 @@ test('<webview is rendered only by YatfaSessionTile; a close never reaches /api/
   walk(resolve(__dirname, 'src'));
   assert.deepEqual(found, ['YatfaSessionTile.tsx']);
 });
+
+// WARDEN-2321 — the agents feed's terminal `ended` frame reaches an open Session pane.
+test('yatfaPaneEndedByFeed: null stays null; every ended state gets plain words that never echo the frame message', () => {
+  assert.equal(P.yatfaPaneEndedByFeed(null), null);
+  const MSG = 'alice@example.com was removed from Acme';
+  const reasons = new Set();
+  for (const state of ['access_ended', 'disconnected', 'unreadable', 'failed', 'ended', 'whatever']) {
+    const r = P.yatfaPaneEndedByFeed({ state, message: MSG });
+    assert.ok(r && r.reason.length > 10, state);
+    assert.doesNotMatch(r.reason, /alice|Acme|_|undefined|null/, state);
+    reasons.add(r.reason);
+  }
+  assert.match(P.yatfaPaneEndedByFeed({ state: 'disconnected', message: null }).reason, /disconnected/);
+  assert.match(P.yatfaPaneEndedByFeed({ state: 'access_ended', message: null }).reason, /access ended/);
+  assert.equal(reasons.size, 4, 'access_ended, disconnected, unreadable and the neutral fallback each read differently');
+  // The real frame fold feeds it.
+  const ended = L.applyYatfaFrame(L.INITIAL_YATFA_AGENTS, JSON.stringify({ type: 'ended', state: 'disconnected', message: MSG })).ended;
+  assert.match(P.yatfaPaneEndedByFeed(ended).reason, /disconnected/);
+});
+
+const tileHtml = ({ paneEnded = null, endedByFeed = null } = {}) => {
+  RS.seed.pane = paneEnded;
+  try {
+    return renderToStaticMarkup(React.createElement(T.YatfaSessionTile, {
+      id: `yatfa-session:${A1}`, agentId: A1, name: 'worker-a', focused: false, maximized: false,
+      onFocus() {}, onClose() {}, onToggleMax() {}, endedByFeed,
+    }));
+  } finally { RS.seed.pane = null; }
+};
+
+test('tile: nothing ended renders the web view and no notice', () => {
+  const html = tileHtml();
+  assert.match(html, /<webview/);
+  assert.doesNotMatch(html, /yatfa-session-access-ended/);
+});
+
+test('tile: feed-ended with no pane message shows the notice and its reason, no web view, no Try again', () => {
+  const html = tileHtml({ endedByFeed: P.yatfaPaneEndedByFeed({ state: 'disconnected', message: 'x@y.z' }) });
+  assert.match(html, /data-testid="yatfa-session-access-ended"/);
+  assert.match(html, /Access to this session has ended\./);
+  assert.match(html, /Warden was disconnected from yatfa\./);
+  assert.match(html, /Connect again in Settings/);
+  assert.match(html, /data-label="Access ended"/);
+  assert.doesNotMatch(html, /<webview|Try again|x@y\.z/);
+});
+
+test('tile: a pane-message access_ended still shows its own reason and Try again, and it wins over the feed reason', () => {
+  const html = tileHtml({ paneEnded: { reason: 'Account inactive' } });
+  assert.match(html, /data-testid="yatfa-session-access-ended"/);
+  assert.match(html, /Account inactive/);
+  assert.match(html, /<button[^>]*>\s*Try again\s*<\/button>/);
+  assert.doesNotMatch(html, /<webview|Connect again in Settings/);
+  const both = tileHtml({ paneEnded: { reason: 'Account inactive' }, endedByFeed: { reason: 'Your yatfa access ended.' } });
+  assert.match(both, /Account inactive/);
+  assert.doesNotMatch(both, /Your yatfa access ended/);
+  assert.match(both, /Try again/);
+});
+
+test('grid source: the feed ended state reaches the tile; the tile folds it into accessEnded', () => {
+  const grid = read('src/components/PaneGrid.tsx');
+  assert.match(grid, /endedByFeed=\{yatfaPaneEndedByFeed\(yatfaState\.ended\)\}/);
+  const tile = read('src/components/YatfaSessionTile.tsx');
+  assert.match(tile, /const accessEnded = pane\.accessEnded !== null \|\| endedByFeed !== null;/);
+  });
