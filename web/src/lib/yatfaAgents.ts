@@ -265,6 +265,22 @@ export function resolveYatfaOpen(
   return { kind: 'terminal', id: chat.key || chat.id };
 }
 
+/**
+ * Why a yatfa row cannot be opened (WARDEN-2317), in plain words, or null when it
+ * can. `target` is the value `resolveYatfaOpen` returned for the same agent, so
+ * this can never disagree with what a click does. A null target has exactly two
+ * causes: the agent is not running (and has no Docker terminal), or it is running
+ * but its id is not a canonical UUID so it has no Session pane.
+ */
+export function explainYatfaNotOpenable(
+  agent: { readonly id: string; readonly running: boolean },
+  target: YatfaOpenTarget,
+): string | null {
+  if (target !== null) return null;
+  if (!agent.running) return 'Not running — nothing to open';
+  return 'No session available for this agent';
+}
+
 /** The fixed id the trailing "Other" (no project) group is picked by in a project filter. */
 export const OTHER_PROJECT_FILTER_ID = '__other__';
 

@@ -435,7 +435,39 @@ test('rows under the filter: Docker-matched stopped agent appears only after Sho
   assert.match(all, /<button[^>]*title="Open its terminal"[^>]*data-testid="yatfa-agent-d1"/);
   // A stopped agent with no Docker match stays inert.
   const s2 = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'A', agents: [agent('z1', 'z', { container_name: null, running: false })] }]));
-  assert.match(render(s2, { chats, onOpenChat: () => {}, filter: ALL }), /<div[^>]*data-testid="yatfa-agent-z1"/);
+  const z1 = render(s2, { chats, onOpenChat: () => {}, filter: ALL });
+  assert.match(z1, /<div[^>]*data-testid="yatfa-agent-z1"/);
+  assert.equal(rowButtons(z1).length, 0);
+  assert.match(z1, /data-testid="yatfa-agent-z1-why"[^>]*>Not running — nothing to open</);
+});
+
+test('markup: a not-openable row says why (title + aria-disabled + notice); openable and read-only rows carry none', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'Alpha', agents: [
+    agent('z1', 'stopped-none', { container_name: null, running: false }),
+    agent('not-a-uuid', 'running-badid', { container_name: null, running: true }),
+    agent('d1', 'docker-stopped', { container_name: 'c-d1', running: false }),
+    agent(UUID_A, 'pane-running', { container_name: null, running: true }),
+  ] }]));
+  const chats = [chat('box', 'c-d1')];
+  const html = render(s, { chats, onOpenChat: () => {}, filter: ALL });
+  // running + non-canonical id: still a non-clickable div, with the no-session notice
+  assert.match(html, /<div[^>]*title="No session available for this agent"[^>]*aria-disabled="true"[^>]*data-testid="yatfa-agent-not-a-uuid"/);
+  assert.match(html, /data-testid="yatfa-agent-not-a-uuid-why"[^>]*>No session available for this agent</);
+  assert.match(html, /<div[^>]*title="Not running — nothing to open"[^>]*data-testid="yatfa-agent-z1"/);
+  // openable rows: buttons, no -why element
+  assert.doesNotMatch(html, /yatfa-agent-d1-why/);
+  assert.doesNotMatch(html, new RegExp(`yatfa-agent-${UUID_A}-why`));
+  assert.equal(rowButtons(html).length, 2);
+  // read-only render (no handler): nothing added
+  const ro = render(s, { filter: ALL });
+  assert.doesNotMatch(ro, /-why"/);
+  assert.doesNotMatch(ro, /aria-disabled/);
+});
+
+test('source guard: explainYatfaNotOpenable has one call site, fed the same target the click uses', () => {
+  const src = readFileSync(resolve(__dirname, 'src/components/sidebar/YatfaAgentsSection.tsx'), 'utf8');
+  assert.equal((src.match(/explainYatfaNotOpenable\(/g) ?? []).length, 1);
+  assert.match(src, /explainYatfaNotOpenable\(a, target\)/);
 });
 
 test('source guard: the section reads the filter from the uiStore (WARDEN-2307), the view is controlled', () => {
@@ -514,6 +546,17 @@ test('resolveYatfaOpen: no chat + running → session; no chat + not running →
     assert.deepEqual(L.resolveYatfaOpen({ id: UUID_A, running: true }, null, w), { kind: 'session', id: PANE_A });
     assert.equal(L.resolveYatfaOpen({ id: UUID_A, running: false }, null, w), null);
   }
+});
+
+test('explainYatfaNotOpenable: null for an open target; not-running and no-session texts for a null target', () => {
+  const open = L.resolveYatfaOpen({ id: UUID_A, running: true }, null, 'terminal');
+  assert.equal(L.explainYatfaNotOpenable({ id: UUID_A, running: true }, open), null);
+  assert.equal(L.explainYatfaNotOpenable({ id: UUID_A, running: true }, { kind: 'terminal', id: 'c-x' }), null);
+  const stopped = L.resolveYatfaOpen({ id: UUID_A, running: false }, null, 'terminal');
+  assert.equal(L.explainYatfaNotOpenable({ id: UUID_A, running: false }, stopped), 'Not running — nothing to open');
+  const badId = L.resolveYatfaOpen({ id: 'nope', running: true }, null, 'terminal');
+  assert.equal(badId, null);
+  assert.equal(L.explainYatfaNotOpenable({ id: 'nope', running: true }, badId), 'No session available for this agent');
 });
 
 test('resolveYatfaOpen: chat + terminal → terminal (key || id), running or not', () => {
