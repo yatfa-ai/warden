@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PaneTile } from './PaneTile';
 import { YatfaSessionTile } from './YatfaSessionTile';
 import { FileViewer } from './FileViewer';
@@ -24,6 +24,7 @@ import { getFeatureUsageSampler } from '@/lib/featureUsageTelemetry';
 import { useFeature, useFeatureReader } from '@/lib/appConfigHooks';
 import {
   resolveVisibleTiles,
+  paneTileMode,
   gridShape,
   swapPanes,
 } from '@/lib/paneGrid';
@@ -95,7 +96,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
   // the two panes' positions (swapPanes over the active workspace's openPanes via
   // the setOpenPanes shim, which persists `workspaces`, so a reordered grid
   // survives a reload under restoreOnStartup 'previous'). PaneGrid reports only
-  // the two pane IDS — never a visible index, which can be a subset (WARDEN-108).
+  // the two pane IDS — never a rendered index (WARDEN-108).
   // `focused` and `maximized` hold pane IDS and paneHost is keyed by pane id, so
   // they follow the pane into its new slot. Column/row ratios are per-TRACK
   // weights whose count is unchanged by a swap, so nothing jumps. swapPanes
@@ -193,9 +194,10 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
   // exactly one element, so a workspace tab still moves the pane to that
   // workspace and a pane tile now reorders within this grid.
   //
-  // Both pieces of drag state are PANE IDS, never indices. `visible` can be a
-  // strict subset of `tiles` (maximized → one tile), so an index would address
-  // the wrong element of openPanes — the WARDEN-108 trap. The highlight compares
+  // Both pieces of drag state are PANE IDS, never indices. A rendered
+  // position need not match the position in openPanes (WARDEN-108 filtered it down
+  // to the expanded pane), so an index could address the wrong element of
+  // openPanes — the WARDEN-108 trap. The highlight compares
   // in that same id space, which is what keeps the affordance on the real target.
   //
   // `dragPaneId` is captured from the bubbling dragstart of the header inside
@@ -384,33 +386,56 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
     if (filePromptOpen) fileInputRef.current?.focus();
   }, [filePromptOpen]);
 
-  // Resolve the visible tiles through the stale-maximized guard (WARDEN-521): a
+  // Resolve the expanded pane through the stale-maximized guard (WARDEN-521): a
   // maximized id whose tile is no longer in the grid (closed/killed/moved away)
-  // behaves as "not maximized" so the grid falls back to every open tile instead
-  // of blanking. effectiveMax also drives the grid template and per-tile flag, so
-  // a stale id can never pin the layout to a single column either.
-  const { effectiveMax, visible } = resolveVisibleTiles(maximized, tiles);
-  const n = visible.length;
+  // behaves as "not maximized" so the grid shows every open tile instead of
+  // blanking. WARDEN-2309: expanding is a presentation change ONLY. Every open
+  // tile stays mounted in its own cell of the unchanged grid; the expanded one is
+  // overlaid on the whole grid and the rest are hidden (paneTileMode), so their
+  // terminals stay attached and keep their size, scrollback, selection and input,
+  // and nothing is told a new size by hiding it.
+  const { effectiveMax } = resolveVisibleTiles(maximized, tiles);
+  const n = tiles.length;
   // WARDEN-660: whether the grid div is currently mounted. PaneGrid is always
   // mounted (its keydown handler needs it), but the grid div itself is rendered
   // only on the `n > 0` branch below — so this bool tracks the grid node's
   // presence and is the dep the geometry effect re-runs on (see that effect).
   const gridMounted = n > 0;
-  // `cols`/`rows` (the non-maximized grid shape) are resolved above via
+  // `cols`/`rows` (the grid shape) are resolved above via
   // gridShape(paneLayout, tiles.length). 'auto' reproduces today's exact grid
   // (cols = ceil(sqrt(nAll)), rows = ceil(nAll/cols)); 'stacked' forces a single
-  // column; 'side-by-side' forces a single row. Maximize overrides to a 1×1 grid
-  // via the template's `effectiveMax ? 1 : …` below (and hides the gutters), so
-  // it never touches the shape or the ratios — toggling it preserves the ratios
-  // (WARDEN-660: "ratios intact after restore"). The n===0 case renders the
-  // empty-state message instead of the grid, so the shape is moot then.
+  // column; 'side-by-side' forces a single row. Expanding never touches the
+  // shape, the templates or the ratios (WARDEN-660: "ratios intact after
+  // restore"); it only hides the gutters. The n===0 case renders the empty-state
+  // message instead of the grid, so the shape is moot then.
   // WARDEN-660 / WARDEN-2002: the resize-gutter engine lives in usePaneGridResize.
-  const showGutters = !effectiveMax && visible.length > 1;
+  const showGutters = !effectiveMax && tiles.length > 1;
   const {
     colTpl, rowTpl, colCenters, rowCenters, dragging, gridRef, setOverlayRef,
     beginDrag, beginJunctionDrag, onHandlePointerMove, onHandlePointerUp,
     resetAxis, resetBothAxes, applyResetAxis, applyResetBothAxes,
   } = usePaneGridResize({ cols, rows, gridMounted, effectiveMax, showGutters });
+
+  // WARDEN-2309: the expanded pane is absolutely positioned over the grid's
+  // scrollable area, which starts at the grid's scroll origin. In a side-by-side
+  // grid that overflows horizontally, shift it by the scroll offset at the moment
+  // of expanding so it covers what the user is looking at. The grid keeps its
+  // `overflow-x-auto` while expanded (switching to overflow-hidden would drop a
+  // classic horizontal scrollbar, grow every row track and so resize the hidden
+  // panes' sessions); instead the scroll position is pinned at that offset until
+  // the pane is restored.
+  const [expandOffset, setExpandOffset] = useState({ x: 0, y: 0 });
+  const pinnedScroll = useRef<{ x: number; y: number } | null>(null);
+  useLayoutEffect(() => {
+    const g = gridRef.current;
+    pinnedScroll.current = effectiveMax && g ? { x: g.scrollLeft, y: g.scrollTop } : null;
+    setExpandOffset(pinnedScroll.current ?? { x: 0, y: 0 });
+  }, [effectiveMax, gridRef]);
+  const pinExpandedScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const pin = pinnedScroll.current;
+    const g = e.currentTarget;
+    if (pin && (g.scrollLeft !== pin.x || g.scrollTop !== pin.y)) { g.scrollLeft = pin.x; g.scrollTop = pin.y; }
+  };
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -428,28 +453,35 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
         {n === 0 ? (
           <div className="text-xs text-muted-foreground p-8 text-center">click a chat to open a live pane</div>
         ) : (
-          <div data-pane-grid ref={gridRef}
+          <div data-pane-grid ref={gridRef} onScroll={pinExpandedScroll}
             className={`relative grid gap-2 compact:gap-1 h-full min-h-0 overflow-x-auto ease-in-out ${dragging ? '' : 'transition-all duration-200'}`}
             style={{ gridTemplateColumns: colTpl, gridTemplateRows: rowTpl }}>
-            {visible.map((t) => {
+            {tiles.map((t) => {
               const chat = chats.find((c) => (c.key || c.id) === t.id);
               // WARDEN-909: highlight only a tile that is a REAL swap target —
               // the drag's own tile is excluded, so a pane dragged over itself
               // shows no affordance for a swap that would be a no-op. Both sides
-              // of the comparison are pane ids (never a visible index), so the
-              // highlight lands on the same tile the drop will act on even while
-              // `visible` is a subset (WARDEN-108).
+              // of the comparison are pane ids (never a rendered index), so the
+              // highlight lands on the same tile the drop will act on (WARDEN-108).
               const isDropTarget = dropTargetId === t.id && dragPaneId !== t.id;
               const sessionAgentId = parseYatfaSessionPaneId(t.id);
+              const mode = paneTileMode(effectiveMax, t.id);
               return (
                 <div key={t.id} data-pane-id={t.id}
                   data-pane-drop-target={isDropTarget ? 'true' : undefined}
+                  data-pane-mode={mode}
                   onDragStart={() => setDragPaneId(t.id)}
                   onDragEnd={() => { setDragPaneId(null); setDropTargetId(null); }}
                   onDragOver={(e) => onTileDragOver(e, t.id)}
                   onDragLeave={(e) => onTileDragLeave(e, t.id)}
                   onDrop={(e) => onTileDrop(e, t.id)}
-                  className={`min-h-0 min-w-0 rounded-lg ${isDropTarget ? 'ring-2 ring-primary ring-offset-2 ring-offset-background' : ''}`}>
+                  className={`min-h-0 min-w-0 rounded-lg ${mode === 'hidden' ? 'invisible' : ''} ${isDropTarget ? 'ring-2 ring-primary ring-offset-2 ring-offset-background' : ''}`}>
+                  {/* WARDEN-2309: the tile always lives in this ONE wrapper (same React
+                      position whether expanded or not, so it is never remounted).
+                      'expanded' lifts it out of the cell onto the whole grid; the cell
+                      keeps its track, so the other panes do not move or resize. */}
+                  <div data-pane-body className={mode === 'expanded' ? 'absolute inset-0 z-20' : 'h-full min-h-0 min-w-0'}
+                    style={mode === 'expanded' && (expandOffset.x || expandOffset.y) ? { transform: `translate(${expandOffset.x}px, ${expandOffset.y}px)` } : undefined}>
                   {sessionAgentId !== null ? (
                     <YatfaSessionTile id={t.id} agentId={sessionAgentId} name={yatfaAgentName(sessionAgentId)}
                       focused={focused === t.id} maximized={effectiveMax === t.id}
@@ -465,6 +497,7 @@ export function PaneGrid({ tiles, chats, onClose, onForceKill, onSplitShell, onS
                     onPhaseChange={onPanePhaseChange ? (phase) => onPanePhaseChange(t.id, phase) : undefined}
                   />
                   )}
+                  </div>
                 </div>
               );
             })}
