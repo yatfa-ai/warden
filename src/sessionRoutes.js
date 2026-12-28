@@ -4,7 +4,7 @@ import { hasSession, spawn as spawnTmux, kill as killTmux, probeSession } from '
 import { classifyProbe } from './sessionRecovery.js';
 import { splitCmd, detectClaude, validateHost } from './ssh.js';
 import { isNativeLocal } from './winsession.js';
-import { buildRestorePromptArgv, buildFolderNoticeArgv } from './restorePrompt.js';
+import { buildRestorePromptArgv, buildFolderNoticeArgv, buildOwnCmdArgv } from './restorePrompt.js';
 import { appendEvent } from './activity.js';
 import { uninstallCompanion, recordCompanionUninstall } from './companion.js';
 
@@ -327,6 +327,13 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
     else if (plainShell) {
       const notice = buildFolderNoticeArgv(chat.cwd);
       if (notice) spawnChat.argv = notice;
+    } else if (chat.cmd !== '' && !(chat.host === LOCAL && isNativeLocal())) {
+      // WARDEN-2302: a chat with its OWN command and a recorded folder is
+      // wrapped so a vanished folder is said out loud and the program only
+      // starts there on y. No cwd keeps the bare-command path. respawnChat is
+      // shared by /api/respawn and /api/respawn-stopped, so both get this.
+      const own = buildOwnCmdArgv(chat.cwd, splitCmd(resolved.cmd), chat.cmd);
+      if (own) spawnChat.argv = own;
     }
     try { await spawnTmux(spawnChat); }
     catch (e) { return { status: 500, error: e.message }; }
