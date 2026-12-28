@@ -22,9 +22,9 @@
 // is the same discipline src/loop-monitor-coverage.test.js applies to
 // SYNC_FS_METHODS.
 //
-// Run: node --test src/telemetry-stalls-coverage.test.js
+// Run: npm test -- src/telemetry-stalls-coverage.test.js
 
-import test from 'node:test';
+import { test } from 'node:test'; // NAMED import: the default export is the unwrapped function and would skip the per-test limit (WARDEN-2299)
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';

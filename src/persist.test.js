@@ -15,7 +15,7 @@ import {
   readJsonDefensiveSync,
   corruptBackupPath,
 } from './persist.js';
-import { deferred } from './testGate.js';
+import { deferred, within } from './testGate.js';
 
 // Real-I/O tests against a unique temp dir: the atomic rename + corrupt-backup
 // semantics are exactly what this ticket adds, so we exercise them for real
@@ -119,13 +119,13 @@ describe('atomicWrite per-file ordering', () => {
     try {
       const slowP = atomicWrite(slow, 'slow');
       const fastP = atomicWrite(fast, 'fast');
-      await fastP; // must resolve while slow is still blocked
+      await within(fastP, 'the fast write to resolve while the slow writer is blocked'); // must resolve while slow is still blocked
       assert.strictEqual(fs.readFileSync(fast, 'utf8'), 'fast');
       assert.strictEqual(fs.existsSync(slow), false);
       await new Promise((r) => setImmediate(r)); // let fast's queue entry clean up
       assert.strictEqual(pendingWriteCount(), 1); // only slow still tracked
       gate.resolve();
-      await slowP;
+      await within(slowP, 'the slow write to finish once its gate released');
       assert.strictEqual(fs.readFileSync(slow, 'utf8'), 'slow');
     } finally {
       gate.resolve();

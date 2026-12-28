@@ -11,7 +11,8 @@ import {
   _resetPaneDeltaStateForTests,
   _getPaneSubscriptionsForTests,
 } from './companion.js';
-import { sleep } from './testWait.js';
+import { sleep, pollUntil } from './testWait.js';
+import { deferred, within } from './testGate.js';
 
 /**
  * WARDEN-1860 — /api/stream monitor: an `unmonitor` landing while the same
@@ -53,19 +54,28 @@ import { sleep } from './testWait.js';
  */
 
 const HOST = 'prod';
-const RESOLVE_DELAY = 600;
-const SETTLE_AT = 100; // when the racing frames land, still inside the resolve await
+const SETTLE_AT = 100; // how long the racing frames get to land, still inside the resolve await
 
 describe('WARDEN-1860 — /api/stream monitor: stale unmonitor during resolve', () => {
   let httpServer, port, saved, tempHome, chat;
-  let resolveDelayMs = 0;
+  let resolveHold = null; // { entered, released } while a test holds resolve() open
   // Every socket this suite opened. A failing assertion must not strand one:
   // on the UNFIXED code the bug this suite hunts keeps a leaked 2s interval (and
   // the open socket) alive past the test, which would hang the runner at exit.
   const sockets = new Set();
 
+  // WARDEN-2299: resolve() parks on a gate the TEST releases — no fixed delay to out-wait.
+  // `entered` settles when the first resolve() call is parked; `release()` lets every parked call go.
+  const holdResolve = () => {
+    resolveHold = { entered: deferred(), released: deferred() };
+    return {
+      entered: () => within(resolveHold.entered.promise, 'the server to call resolve()'),
+      release: () => resolveHold.released.resolve(),
+    };
+  };
   const resolve = async (id) => {
-    if (resolveDelayMs) await sleep(resolveDelayMs);
+    const hold = resolveHold;
+    if (hold) { hold.entered.resolve(); await hold.released.promise; }
     if (chat && (id === chat.id || id === chat.key)) return { chat };
     return { error: `no chat matches "${id}"` };
   };
@@ -111,7 +121,7 @@ describe('WARDEN-1860 — /api/stream monitor: stale unmonitor during resolve', 
   });
 
   beforeEach(() => {
-    resolveDelayMs = 0;
+    resolveHold = null;
     _resetChannelCacheForTests();
     _resetPaneDeltaStateForTests();
     _primeChannelForTests(HOST, fakeChannel());
@@ -139,12 +149,14 @@ describe('WARDEN-1860 — /api/stream monitor: stale unmonitor during resolve', 
   });
 
   it('an unmonitor landing while monitor is inside resolve registers nothing (zero refs)', async () => {
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     ws.send(JSON.stringify({ type: 'monitor', id: chat.key }));
-    await sleep(SETTLE_AT);
+    await hold.entered();
     ws.send(JSON.stringify({ type: 'unmonitor', id: chat.key }));
-    await sleep(RESOLVE_DELAY); // resolve settles; the stale continuation would run here
+    await sleep(SETTLE_AT); // the unmonitor has landed while resolve is still parked
+    hold.release();
+    await sleep(300); // resolve settles; the stale continuation would run here
     assert.deepStrictEqual(_getPaneSubscriptionsForTests(), {},
       'a pane unmonitored during resolve must hold no companion subscription ref');
     ws.close();
@@ -152,12 +164,16 @@ describe('WARDEN-1860 — /api/stream monitor: stale unmonitor during resolve', 
   });
 
   it('monitor→unmonitor→monitor mid-resolve yields exactly one ref while one watcher lives, zero after the final unmonitor', async () => {
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     ws.send(JSON.stringify({ type: 'monitor', id: chat.key }));
     ws.send(JSON.stringify({ type: 'unmonitor', id: chat.key }));
     ws.send(JSON.stringify({ type: 'monitor', id: chat.key }));
-    await sleep(RESOLVE_DELAY + 100); // both continuations resume; the double-subscribe arm fires here
+    await hold.entered();
+    await sleep(SETTLE_AT); // all three frames have landed while resolve is still parked
+    hold.release(); // both continuations resume; the double-subscribe arm fires here
+    await pollUntil(() => _getPaneSubscriptionsForTests()[HOST], { what: 'the watcher to subscribe its ref' });
+    await sleep(150); // a (wrong) second ref would land in this window
     assert.deepStrictEqual(_getPaneSubscriptionsForTests()[HOST], { [chat.key]: 1 },
       'two stale-newness continuations must still produce exactly one ref while one watcher lives');
     ws.send(JSON.stringify({ type: 'unmonitor', id: chat.key }));
@@ -169,10 +185,12 @@ describe('WARDEN-1860 — /api/stream monitor: stale unmonitor during resolve', 
   });
 
   it('control: a plain monitor holds exactly one ref, and its unmonitor releases it', async () => {
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     ws.send(JSON.stringify({ type: 'monitor', id: chat.key }));
-    await sleep(RESOLVE_DELAY + 100);
+    await hold.entered();
+    hold.release();
+    await pollUntil(() => _getPaneSubscriptionsForTests()[HOST], { what: 'the plain monitor to subscribe its ref' });
     assert.deepStrictEqual(_getPaneSubscriptionsForTests()[HOST], { [chat.key]: 1 },
       'a plain monitor subscribes exactly one ref');
     ws.send(JSON.stringify({ type: 'unmonitor', id: chat.key }));
@@ -184,10 +202,12 @@ describe('WARDEN-1860 — /api/stream monitor: stale unmonitor during resolve', 
   });
 
   it('control: closing the socket releases the subscription', async () => {
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     ws.send(JSON.stringify({ type: 'monitor', id: chat.key }));
-    await sleep(RESOLVE_DELAY + 100);
+    await hold.entered();
+    hold.release();
+    await pollUntil(() => _getPaneSubscriptionsForTests()[HOST], { what: 'the monitor to subscribe its ref' });
     assert.deepStrictEqual(_getPaneSubscriptionsForTests()[HOST], { [chat.key]: 1 });
     ws.close();
     await sleep(150);

@@ -58,6 +58,7 @@ import {
 // WARDEN-571 describe off server.js's boot, whose applyCompanionToggle would re-write
 // env '1' and let the converted tests pass AMBIENTLY instead of via injection.
 import { pollFleetStates } from './agentStatePoll.js';
+import { advanceUntilSettled } from './testClock.js';
 import { probeSession, hasSession as tmuxHasSession, resize as tmuxResize, send as tmuxSend, sendKey as tmuxSendKey } from './tmux.js';
 import { pollUntil } from './testWait.js';
 import { deferred } from './testGate.js';
@@ -1383,7 +1384,10 @@ function fakeSpawnChildFactory(version, containers = []) {
     child.kill = () => {};
     if (typeof remote === 'string' && remote.startsWith('bash -lc')) {
       child.stdin = new Writable({ write(_chunk, _enc, cb) { cb(); } });
-      setImmediate(() => child.emit('exit', 0));
+      // A real child emits 'close' after 'exit' once its stdio ends. Emitting only
+      // 'exit' made streamFileToHost wait out its exit-without-close grace (~1s) in
+      // every bootstrap that uploaded (WARDEN-2299); gate 3 below keeps testing that grace.
+      setImmediate(() => { child.emit('exit', 0); child.emit('close', 0); });
     } else {
       child.stdin = new Writable({
         write(chunk, _enc, cb) {
@@ -1523,11 +1527,13 @@ describe('getChannel / bootstrap orchestration', () => {
     });
   });
 
-  it('ping unreachable after a fresh upload -> CompanionTransportError', async () => {
+  it('ping unreachable after a fresh upload -> CompanionTransportError', async (t) => {
     const { deps } = fakeDeps({
       spawnChannel: () => fakeTransport(() => null), // companion never answers ping
     });
-    await assert.rejects(() => getChannel('prod-7', {}, deps), (e) => {
+    // The ping timeout (connectTimeout*1000+8000) is crossed on a mocked clock, not waited out.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await assert.rejects(() => advanceUntilSettled(t.mock.timers, getChannel('prod-7', {}, deps), { what: 'the ping-unreachable bootstrap' }), (e) => {
       assert.ok(/did not respond to ping/.test(e.message), e.message);
       return true;
     });
@@ -2049,26 +2055,26 @@ describe("streamFileToHost — close, not exit (WARDEN-464/766 class, WARDEN-100
     return p;
   });
 
-  it("gate 3 (hang guard): an 'exit' that is never followed by 'close' still settles, via the bounded grace", async () => {
+  it("gate 3 (hang guard): an 'exit' that is never followed by 'close' still settles, via the bounded grace", async (t) => {
     // 'close' requires every stdio stream to close. A child whose stdio is held
     // open (inherited by a grandchild, a wedged pipe) would leave a promise that
     // resolves TODAY pending forever — so moving to 'close' ALONE would trade a
     // degraded message for a hang. 'exit' arms a bounded grace through the same
     // idempotent done().
     //
-    // This is also what keeps the existing fakes green WITHOUT fixture surgery:
-    // fakeSpawnChildFactory's upload branch (this file, ~:1293) emits ONLY 'exit',
-    // never 'close', and is injected as deps.spawn by the bootstrap tests below.
-    // The production hang risk is the real reason for the fallback; the fakes
-    // surviving unmodified is the corroborating evidence, not the motive.
+    // The grace (UPLOAD_CLOSE_GRACE_MS) is crossed on a mocked clock, not waited out
+    // (WARDEN-2299). fakeSpawnChildFactory's upload branch used to emit ONLY 'exit' and
+    // lean on this grace in every bootstrap test; it now emits 'close' after 'exit' like a
+    // real child, so THIS test is the one place the no-'close' hang guard is exercised.
     let child;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const p = streamFileToHost('h', tinyFile, '/remote/p', {}, () => { child = fakeUploadChild(); return child; });
 
     child.stderr.emit('data', 'Permission denied (publickey).\n');
     child.emit('exit', 255);
     // deliberately NO 'close'
 
-    const r = await p;
+    const r = await advanceUntilSettled(t.mock.timers, p, { step: UPLOAD_CLOSE_GRACE_MS, what: 'the upload settling via the exit grace' });
     assert.strictEqual(r.ok, false);
     assert.strictEqual(r.code, 255, 'the grace fallback reports the real exit code');
     assert.strictEqual(r.stderr, 'Permission denied (publickey).\n', 'whatever drained before the grace elapsed');
@@ -2261,7 +2267,7 @@ setTimeout(() => { console.log('RESULT ' + JSON.stringify(out)); process.exit(0)
     // ⚠ Its OUTCOME IS RACED, so this test must not assert a fixed value for it.
     // Measured on Node v20.20.2: the exit path wins ~80-93% of the time
     // ({ok:false, code:255} — stream.destroy() beat the write to the closed
-    // pipe), but under parallel load (`npm test` is `node --test src`) the stdin
+    // pipe), but under parallel load (`npm test` runs `node --test src` via scripts/test.mjs) the stdin
     // path wins the rest ({ok:false, code:-1, 'upload stdin failed: write EPIPE'}).
     // Asserting `code === 255` here would commit the very error the block comment
     // above warns about — the safe and dangerous inputs differ only by TIMING,
@@ -2356,11 +2362,12 @@ describe('companion transport status (WARDEN-878)', () => {
     assert.ok(!('version' in status), 'an errored host carries no version');
   });
 
-  it('a bootstrap that fails at ping (not probe) is still captured as error', async () => {
+  it('a bootstrap that fails at ping (not probe) is still captured as error', async (t) => {
     const { deps } = fakeDeps({
       spawnChannel: () => fakeTransport(() => null), // companion never answers ping
     });
-    await assert.rejects(() => getChannel('prod-pingfail', {}, deps));
+    t.mock.timers.enable({ apis: ['setTimeout'] }); // cross the ping timeout on a mocked clock
+    await assert.rejects(() => advanceUntilSettled(t.mock.timers, getChannel('prod-pingfail', {}, deps), { what: 'the ping-fail bootstrap' }));
     const status = getCompanionStatus('prod-pingfail', { isCompanionTransportEnabled: () => true });
     assert.strictEqual(status.state, 'error');
     assert.ok(/did not respond to ping/.test(status.lastError), status.lastError);

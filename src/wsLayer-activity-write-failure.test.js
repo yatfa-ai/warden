@@ -123,10 +123,13 @@ describe('WARDEN-1653 — failing activity write never escapes wsLayer handlers'
         // Delay: the server registers the pending resolver only after its (failing) append settles.
         if (f.type === 'directive_proposed') setTimeout(() => ws.send(JSON.stringify({ type: 'gate_decision', requestId: f.requestId, approved: false })), 200);
         if (f.type === 'session_created') ws.send(JSON.stringify({ type: 'user', text: 'tell victim to do something', panes: [] }));
-        if (f.type === 'done' || f.type === 'error') setTimeout(() => { ws.close(); resolve(got); }, 300);
+        if (f.type === 'done' || f.type === 'error') setTimeout(finish, 300);
       });
       ws.on('error', reject);
-      setTimeout(() => { ws.close(); resolve(got); }, 4000);
+      // Safety bound for a turn that never completes; CLEARED on the normal path so it
+      // does not hold the file's process open for its full 4s after the test (WARDEN-2299).
+      const guard = setTimeout(() => finish(), 4000);
+      function finish() { clearTimeout(guard); ws.close(); resolve(got); }
     });
     await settle();
     assert.ok(frames.some((f) => f.type === 'directive_proposed'), `gate was never reached: ${JSON.stringify(frames)}`);

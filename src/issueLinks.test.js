@@ -8,7 +8,7 @@
 // (GET emission, PUT refusal reporting) is pinned in
 // server-config-registry.test.js; this file is the pure-logic half.
 //
-// Run: node --test src/issueLinks.test.js   (or: npm test)
+// Run: npm test -- src/issueLinks.test.js   (or: npm test)
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {

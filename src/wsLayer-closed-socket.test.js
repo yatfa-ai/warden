@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { WebSocket } from 'ws';
 import { runLocalTmux } from './ssh.js';
 import { pollUntil, sleep } from './testWait.js';
+import { deferred, within } from './testGate.js';
 
 /**
  * WARDEN-1836 — /api/stream: a socket that closes while a monitor/attach frame is
@@ -25,16 +26,29 @@ const LOCAL = '(local)';
 const tmuxPresent = (() => {
   try { execFileSync('tmux', ['-V'], { stdio: ['ignore', 'ignore', 'ignore'] }); return true; } catch { return false; }
 })();
-const RESOLVE_DELAY = 600;
-const CLOSE_AT = 100;
+// Negative windows (WARDEN-2299): resolve() is parked on a gate the TEST releases
+// (no fixed delay to out-wait); once it returns, the code under test still has to
+// run probeSession + (if leaked) spawn a PTY, so a leak gets this long to show up.
+const LEAK_WINDOW = 800;
 
 describe('WARDEN-1836 — /api/stream closed-socket guard after awaits', () => {
   let httpServer, port, saved, tempHome, snapshotCalls, session, chat;
   const sessions = new Set();
-  let resolveDelayMs = 0;
+  let resolveHold = null; // { entered, release } while a test holds resolve() open
+
+  // Park the NEXT resolve() until the test releases it. `entered` settles when the
+  // server is awaiting it; `released` is what resolve() awaits.
+  const holdResolve = () => {
+    resolveHold = { entered: deferred(), released: deferred() };
+    return {
+      entered: () => within(resolveHold.entered.promise, 'the server to call resolve()'),
+      release: () => resolveHold.released.resolve(),
+    };
+  };
 
   const resolve = async (id) => {
-    if (resolveDelayMs) await sleep(resolveDelayMs);
+    const hold = resolveHold;
+    if (hold) { hold.entered.resolve(); await hold.released.promise; }
     if (chat && (id === chat.id || id === chat.key)) return { chat };
     return { error: `no chat matches "${id}"` };
   };
@@ -91,7 +105,7 @@ describe('WARDEN-1836 — /api/stream closed-socket guard after awaits', () => {
     port = httpServer.address().port;
   });
 
-  beforeEach(() => { resolveDelayMs = 0; snapshotCalls = 0; chat = null; });
+  beforeEach(() => { resolveHold = null; snapshotCalls = 0; chat = null; });
 
   after(async () => {
     for (const s of sessions) { try { await runLocalTmux(['kill-session', '-t', s]); } catch { /* best effort */ } }
@@ -104,22 +118,26 @@ describe('WARDEN-1836 — /api/stream closed-socket guard after awaits', () => {
   });
 
   it('monitor: a socket closed mid-resolve starts no capture interval (zero snapshot ticks)', async () => {
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     ws.send(JSON.stringify({ type: 'monitor', id: 'gone' }));
-    await sleep(CLOSE_AT);
+    await hold.entered();
     ws.close();
-    await sleep(RESOLVE_DELAY + 300); // resolve settles; leaked tree would tick here
+    await sleep(100); // the server has processed the close
+    hold.release();
+    await sleep(300); // resolve settles; leaked tree would tick here
     assert.strictEqual(snapshotCalls, 0, 'no monitor tick may run for a connection that closed during resolve');
     await sleep(2300); // a leaked 2s interval would fire again
     assert.strictEqual(snapshotCalls, 0, 'no recurring capture interval may exist');
   });
 
   it('monitor positive control: socket left open -> monitor ticks', async () => {
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     ws.send(JSON.stringify({ type: 'monitor', id: 'alive' }));
-    await sleep(RESOLVE_DELAY + 300);
+    await hold.entered();
+    hold.release();
+    await pollUntil(() => snapshotCalls > 0, { what: 'a monitor tick for an open socket', resolveAnyway: true });
     assert.ok(snapshotCalls > 0, 'an open socket must still get monitor ticks');
     ws.send(JSON.stringify({ type: 'unmonitor', id: 'alive' }));
     await sleep(100);
@@ -128,21 +146,26 @@ describe('WARDEN-1836 — /api/stream closed-socket guard after awaits', () => {
 
   it('attach: a socket closed mid-resolve spawns no tmux attach client', { skip: !tmuxPresent && 'tmux not installed' }, async () => {
     await newSession();
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     ws.send(JSON.stringify({ type: 'attach', id: chat.id, cols: 80, rows: 24 }));
-    await sleep(CLOSE_AT);
+    await hold.entered();
     ws.close();
-    await sleep(RESOLVE_DELAY + 1500); // resolve + probe settle, give a leaked PTY time to attach
+    await sleep(100); // the server has processed the close
+    hold.release();
+    await sleep(LEAK_WINDOW); // resolve + probe settle, give a leaked PTY time to attach
     assert.deepStrictEqual(await clients(), [], 'no tmux client may be attached for a closed socket');
   });
 
   it('attach positive control: socket left open -> exactly one attached client', { skip: !tmuxPresent && 'tmux not installed' }, async () => {
     await newSession();
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     ws.send(JSON.stringify({ type: 'attach', id: chat.id, cols: 80, rows: 24 }));
-    await sleep(RESOLVE_DELAY + 1500);
+    await hold.entered();
+    hold.release();
+    await pollUntil(async () => (await clients()).length, { what: 'the attach client to appear for an open socket', timeout: 5000, interval: 50 });
+    await sleep(300); // a (wrong) second client would show up in this window
     assert.strictEqual((await clients()).length, 1, 'an open socket must attach exactly one client');
     ws.close();
     await drain();
@@ -156,13 +179,15 @@ describe('WARDEN-1836 — /api/stream closed-socket guard after awaits', () => {
 
   it('attach: a detach landing mid-resolve (socket open) spawns no client and sends no attached frame', { skip: !tmuxPresent && 'tmux not installed' }, async () => {
     await newSession();
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     const frames = collect(ws);
     ws.send(attachFrame());
-    await sleep(CLOSE_AT);
+    await hold.entered();
     ws.send(detachFrame());
-    await sleep(RESOLVE_DELAY + 1500);
+    await sleep(100); // the server has processed the detach
+    hold.release();
+    await sleep(LEAK_WINDOW);
     assert.deepStrictEqual(await clients(), [], 'a detached pane must not get a tmux client while the socket is open');
     assert.deepStrictEqual(frames.filter((f) => ['attached', 'attach_error', 'host_unreachable', 'session_dead'].includes(f.type)), [],
       'a stale attach must not report on a pane the client already tore down');
@@ -171,14 +196,17 @@ describe('WARDEN-1836 — /api/stream closed-socket guard after awaits', () => {
 
   it('attach: attach -> detach -> attach (Retry) mid-resolve yields exactly one client, none after close', { skip: !tmuxPresent && 'tmux not installed' }, async () => {
     await newSession();
-    resolveDelayMs = RESOLVE_DELAY;
+    const hold = holdResolve();
     const ws = await open();
     const frames = collect(ws);
     ws.send(attachFrame());
-    await sleep(CLOSE_AT);
+    await hold.entered();
     ws.send(detachFrame());
     ws.send(attachFrame());
-    await sleep(RESOLVE_DELAY + 1500);
+    await sleep(100); // the server has processed the detach + second attach
+    hold.release();
+    await pollUntil(async () => (await clients()).length, { what: 'the latest attach to spawn a client', timeout: 5000, interval: 50 });
+    await sleep(300); // a (wrong) second client from the stale attach would show up here
     assert.strictEqual((await clients()).length, 1, 'only the latest attach may spawn a client');
     assert.strictEqual(frames.filter((f) => f.type === 'attached').length, 1);
     ws.close();

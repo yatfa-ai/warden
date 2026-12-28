@@ -5,7 +5,7 @@
 // no I/O). Wrong precedence here means a missed or spurious update prompt.
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const core = require('../electron/updater-core.cjs');

@@ -19,7 +19,7 @@ import { isNativeLocal } from './winsession.js';
  * LOCAL_ENV is process.env itself). It records its pid and `exec`s sleep, so
  * the recorded pid IS the sleeping process and SIGTERM ends it.
  *
- * Run: node --test src/runLocalTmuxTimeout.test.js
+ * Run: npm test -- src/runLocalTmuxTimeout.test.js
  */
 
 const skip = process.platform === 'win32' || isNativeLocal();

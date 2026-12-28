@@ -44,7 +44,7 @@ import { ensureControlMaster, SSH_BASE_OPTS } from './ssh.js';
  * fails immediately without any network I/O (and resolves -1 at once when ssh is
  * absent entirely), and it is bounded at 2s regardless.
  *
- * Run: node --test src/sshControlMaster.test.js   (or `node --test src`)
+ * Run: npm test -- src/sshControlMaster.test.js   (or `npm test`)
  */
 
 // A minimal ChildProcess stand-in. stdout/stderr are EventEmitters the production

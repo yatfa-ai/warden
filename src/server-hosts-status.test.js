@@ -9,7 +9,7 @@ import {
   HOST_STATUS_MAX_AGE_MS,
   HOST_PROBE_TIMEOUT_MS,
 } from './hostStatus.js';
-import { deferred } from './testGate.js';
+import { deferred, within } from './testGate.js';
 
 /**
  * Tests for the /api/hosts/status feature.
@@ -359,7 +359,7 @@ describe('createHostStatusCache — a read never waits on a probe', () => {
     const cache = createHostStatusCache({ settleMs: 60, probeTimeoutMs: 200 });
 
     const start = Date.now();
-    const results = await cache.snapshot(hosts, validateHost, {});
+    const results = await within(cache.snapshot(hosts, validateHost, {}), 'the snapshot to return without the stuck host', 5000);
     const elapsed = Date.now() - start;
 
     assert.ok(elapsed < 1_000, `snapshot must not wait on the bad host; took ${elapsed}ms`);
@@ -380,7 +380,7 @@ describe('createHostStatusCache — a read never waits on a probe', () => {
     const validateHost = async (host) => (host === 'bad' ? stuck.promise : { ok: true });
     const cache = createHostStatusCache({ settleMs: 20, maxAgeMs: 10_000, probeTimeoutMs: 200 });
 
-    const first = await cache.snapshot(['good', 'bad'], validateHost, {});
+    const first = await within(cache.snapshot(['good', 'bad'], validateHost, {}), 'the first snapshot to return without the stuck host', 5000);
     assert.strictEqual(first.find((r) => r.host === 'bad').checking, true);
 
     stuck.resolve({ ok: false, error: 'Connection timed out' });
@@ -413,7 +413,9 @@ describe('createHostStatusCache — a read never waits on a probe', () => {
   it('adding hosts does not multiply the wait (the response is O(1) in host count)', async () => {
     // Every host is slow and none is cached: the response must still come back
     // inside the shared settle window, not settle × N and not slow × N.
-    const validateHost = () => new Promise((r) => setTimeout(() => r({ ok: true }), 3_000));
+    // 'Slow' only needs to outlast the 60ms settle window AND the 200ms probe bound; a longer
+    // timer would also outlive the test and hold the file's process open (WARDEN-2299).
+    const validateHost = () => new Promise((r) => setTimeout(() => r({ ok: true }), 400));
     const cache = createHostStatusCache({ settleMs: 60, probeTimeoutMs: 200 });
     const many = Array.from({ length: 40 }, (_, i) => `host-${i}`);
 

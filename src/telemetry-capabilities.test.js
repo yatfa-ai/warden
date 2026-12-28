@@ -5,7 +5,7 @@
 // so the backend copy cannot fall out of sync silently (the discipline the
 // warden-telemetry repo's drift.test.mjs applies to the vendored copy).
 //
-// Run: node --test src/telemetry-capabilities.test.js   (auto-discovered by `npm test`)
+// Run: npm test -- src/telemetry-capabilities.test.js   (auto-discovered by `npm test`)
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

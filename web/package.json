@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --test",
+    "test": "node ../scripts/test.mjs web",
     "preview": "vite preview"
   },
   "dependencies": {

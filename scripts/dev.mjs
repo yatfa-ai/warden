@@ -639,42 +639,14 @@ function cmdBuildClean() {
 // ---------- Test commands ----------
 
 function cmdTestRun(args) {
-  log.info('Running test suite...');
-
-  // Check if project has tests
-  const testDirs = ['test', 'tests', 'spec', 'specs'];
-  const hasTests = testDirs.some((d) => fs.existsSync(path.join(root, d)));
-
-  if (!hasTests) {
-    log.warn('No test directory found');
-    return { exitCode: 0, tests: 0 };
+  log.info('Running test suite (scripts/test.mjs — per-test, per-file and whole-run limits)...');
+  const result = spawnSync(process.execPath, [path.join(__dirname, 'test.mjs'), ...args], { stdio: 'inherit', cwd: root });
+  if (result.status === 0) {
+    log.success('Tests passed');
+  } else {
+    log.error('Tests failed');
   }
-
-  // Try different test runners
-  const runners = ['npm', 'yarn', 'pnpm'];
-  let result = null;
-
-  for (const runner of runners) {
-    const runnerCmd = runner === 'npm' ? 'npm.cmd' : runner;
-    const check = spawnSync(runnerCmd, ['--version'], { stdio: 'ignore' });
-    if (check.status === 0) {
-      const cmd = runner === 'npm' ? 'run' : runner;
-      result = spawnSync(runnerCmd, [cmd, 'test'], { stdio: 'inherit' });
-      break;
-    }
-  }
-
-  if (result) {
-    if (result.status === 0) {
-      log.success('Tests passed');
-    } else {
-      log.error('Tests failed');
-    }
-    return { exitCode: result.status ?? 1 };
-  }
-
-  log.warn('No test runner found (npm/yarn/pnpm)');
-  return { exitCode: 1 };
+  return { exitCode: result.status ?? 1 };
 }
 
 function cmdTestFile(args) {
@@ -690,42 +662,16 @@ function cmdTestFile(args) {
     die(`File not found: ${filePath}`, 3);
   }
 
-  // Try to run with appropriate test runner
-  let result = null;
+  // Same runner and same limits as the whole suite (a bare `node --test <file>` has none).
+  const result = spawnSync(process.execPath, [path.join(__dirname, 'test.mjs'), ...args], { stdio: 'inherit', cwd: root });
 
-  // Try jest first
-  const jestCheck = spawnSync('npx', ['jest', '--version'], {
-    stdio: 'ignore',
-  });
-  if (jestCheck.status === 0) {
-    result = spawnSync('npx', ['jest', filePath], { stdio: 'inherit' });
-  } else {
-    // Try pytest
-    const pytestCheck = spawnSync('pytest', ['--version'], {
-      stdio: 'ignore',
-    });
-    if (pytestCheck.status === 0) {
-      result = spawnSync('pytest', [filePath], { stdio: 'inherit' });
-    } else {
-      // Try rspec
-      const rspecCheck = spawnSync('rspec', ['--version'], {
-        stdio: 'ignore',
-      });
-      if (rspecCheck.status === 0) {
-        result = spawnSync('rspec', [filePath], { stdio: 'inherit' });
-      } else {
-        die('No test runner found (jest/pytest/rspec)');
-      }
-    }
-  }
-
-  if (result?.status === 0) {
+  if (result.status === 0) {
     log.success(`Tests passed for ${filePath}`);
     return { exitCode: 0, file: filePath };
   }
 
   log.error(`Tests failed for ${filePath}`);
-  return { exitCode: 1, file: filePath };
+  return { exitCode: result.status ?? 1, file: filePath };
 }
 
 function cmdTestSmoke() {

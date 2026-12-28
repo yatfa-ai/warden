@@ -28,10 +28,14 @@ async function waitDead(pid, ms = 2000) {
   while (Date.now() < end) { if (!alive(pid)) return true; await new Promise((r) => setTimeout(r, 25)); }
   return !alive(pid);
 }
-const settledWithin = (p, ms) => Promise.race([
-  p.then((v) => ({ settled: true, v })),
-  new Promise((r) => setTimeout(() => r({ settled: false }), ms)),
-]);
+// Clears its timer once decided: a stray 3s timer outlived the test and held the file open (WARDEN-2299).
+const settledWithin = (p, ms) => {
+  let timer;
+  return Promise.race([
+    p.then((v) => ({ settled: true, v })),
+    new Promise((r) => { timer = setTimeout(() => r({ settled: false }), ms); }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 const skip = process.platform === 'win32';
 

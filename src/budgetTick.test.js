@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBudgetTick } from './budgetTick.js';
-import { deferred } from './testGate.js';
+import { deferred, within } from './testGate.js';
 
 // Direct spec for createBudgetTick (WARDEN-1688 moved it verbatim out of
 // server.js; WARDEN-1711 pins it). The 7 suites that reach it through server.js
@@ -151,12 +151,12 @@ describe('createBudgetTick — re-entrancy guard', () => {
     const first = ctx.tick.tickBudget(ctx.deps);
     assert.equal(ctx.tick.isRunning(), true, 'running while the sweep is in flight');
     const second = ctx.tick.tickBudget(ctx.deps);
-    await second;
+    await within(second, 'the overlapping tick to return as a no-op while the first sweep is gated');
     assert.equal(ctx.sessionCache.calls.length, 1, 'the overlapping tick did not start a second sweep');
     assert.equal(ctx.tick.isRunning(), true);
 
     gate.resolve();
-    await first;
+    await within(first, 'the first sweep to finish once its gate released');
     assert.equal(ctx.tick.isRunning(), false, 'finally resets the guard');
     await ctx.tick.tickBudget(ctx.deps);
     assert.equal(ctx.sessionCache.calls.length, 2, 'a later tick runs again');

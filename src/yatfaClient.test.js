@@ -4,6 +4,8 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { pollUntil } from './testWait.js';
+import { deferred, within } from './testGate.js';
 
 import {
   normalizeBaseUrl,
@@ -326,9 +328,10 @@ describe('awaitApproval', () => {
     const si = await standIn(t);
     si.script({ poll: { pending: 1000, then: 'approved' } });
     const controller = new AbortController();
-    const sleepImpl = () => new Promise(() => {}); // never resolves
+    const sleeping = deferred();
+    const sleepImpl = () => { sleeping.resolve(); return new Promise(() => {}); }; // never resolves
     const p = awaitApproval(si.origin, STAND_IN_DEVICE_SECRET, { signal: controller.signal, sleepImpl, now: () => 1 });
-    await new Promise((r) => setTimeout(r, 50));
+    await within(sleeping.promise, 'the poll loop to start its (never-ending) sleep');
     controller.abort();
     assert.deepEqual(await p, { status: 'cancelled' });
   });
@@ -338,7 +341,7 @@ describe('awaitApproval', () => {
     si.script({ poll: { pending: 0, then: 'hang' } });
     const controller = new AbortController();
     const p = awaitApproval(si.origin, STAND_IN_DEVICE_SECRET, { signal: controller.signal, ...makeClock() });
-    await new Promise((r) => setTimeout(r, 50));
+    await pollUntil(() => si.requests('POST', '/warden/api/connect/token').length >= 1, { what: 'the hanging poll to reach the stand-in' });
     controller.abort();
     assert.deepEqual(await p, { status: 'cancelled' });
   });

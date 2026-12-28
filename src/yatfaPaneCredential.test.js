@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { pollUntil } from './testWait.js';
 import { createYatfaConnection } from './yatfaConnection.js';
 import { createYatfaCredentialStore } from './yatfaCredentialStore.js';
 import { startYatfaStandIn, STAND_IN_TOKEN } from './yatfaStandIn.js';
@@ -91,7 +92,8 @@ describe('attachPaneCredentialResponder', () => {
     handler({ type: 'yatfa-cipher-reply', id: 'x' });
     handler(null);
     handler({ type: PANE_REQUEST_TYPE, id: 'p9' });
-    await new Promise((r) => setTimeout(r, 50));
+    await pollUntil(() => sent.length >= 1, { what: 'the pane request to be answered over the channel' });
+    await new Promise((r) => setImmediate(r)); // a (wrong) extra reply would be sent in the same turn
     assert.equal(sent.length, 1);
     assert.deepEqual(sent[0], { type: PANE_REPLY_TYPE, id: 'p9', ok: true, origin: si.origin, token: STAND_IN_TOKEN });
     assert.deepEqual(logged.filter((l) => l.includes('wdn_')), []);

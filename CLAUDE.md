@@ -56,3 +56,33 @@ An LLM agent layered on the control plane. Tools: `list_chats`, `read_chat`, `se
 
 ## LLM wiring
 Credential resolution: `process.env` → `~/.yatfa-warden/config.json` (`llm`) → `~/.claude/settings.json` (`env`). The model id carries a `[1m]` context tag the raw API rejects — `llm.js` strips it. Override with `WARDEN_MODEL`.
+
+## Tests — how to run them, and how to wait (WARDEN-2299)
+**Run tests with `npm test`** (`scripts/test.mjs`), never a bare `node --test`: a bare run has no limit, so a test that waits for
+something that never happens leaves your shell silent until the tool kills it (300s for agents) and the agent restarts.
+- `npm test` — whole suite. `npm test -- src/foo.test.js` — ONE file, same limits (also `src/a.test.js src/b.test.js`,
+  `--test-name-pattern='…'`, `--test-reporter=spec`: any `node --test` flag passes through). `node scripts/dev.mjs test file <path>` is the same runner.
+- Three nested limits, each a failure that names what hung: **per test and hook 30s** (`WARDEN_TEST_TIMEOUT_MS`; the failure is
+  `test timed out after Nms` on that test's own name — `scripts/test-timeouts.cjs` wraps `node:test`; an explicit `{ timeout }` on a
+  test wins), **per file 120s** (`WARDEN_TEST_FILE_TIMEOUT_MS`; also stops a test that blocks its event loop), **whole run 240s**
+  (`WARDEN_TEST_RUN_TIMEOUT_MS`; kills the process group, exit 124). Never disable them in a commit.
+- Import by name: `import { test, describe, it } from 'node:test'`. `import test from 'node:test'` is the unwrapped function and skips the
+  per-test limit (a test in `src/testRunner.test.js` fails on it).
+- File concurrency follows the CPU quota (3 per CPU, not the host core count), so a 2-CPU sandbox does not start 15 files at once and
+  inflate CPU-bound tests 3-5x; `WARDEN_TEST_CONCURRENCY=N` or `--test-concurrency=N` overrides.
+- `web/`'s `npm test` runs the same runner over `web/*.test.mjs`.
+- To see whether a hung test is yours: run the file alone with `npm test -- <file>` and read the named failure; do not wait on the full suite.
+
+**Waiting in a test — pick the primitive, in this order:**
+1. **Await the thing itself.** A gate/latch the test controls is `deferred()` (`src/testGate.js`); bound every test-side await on one with
+   `within(promise, 'what you are waiting for', ms)` so a regression is a failure naming it within seconds, not a hang. Prefer an
+   event/promise the fake releases over any timer.
+2. **Poll for a condition** with `pollUntil(fn, { what, timeout })` (`src/testWait.js`) — never a fixed `sleep` that only waits for something to happen.
+3. **Testing a timeout? Do not wait it out.** Shorten it through the code's own option (`{ timeout: 60 }`, `settleMs`, an injected `sleepImpl`/`now`),
+   or control the clock: `t.mock.timers.enable({ apis: ['setTimeout'] })` + `advanceUntilSettled(t.mock.timers, promise, { step, what })`
+   (`src/testClock.js`; it keeps advancing until the operation settles and is bounded, so a timer that never arms fails by name). While the
+   clock is mocked do not await `sleep`/`pollUntil`. A fake child that stands in for a real one must emit `close` after `exit`, like the real one.
+4. **A fixed sleep is legitimate only as a NEGATIVE window** ("nothing further happens in N ms") — keep it as short as the assertion
+   allows, name it, and never use it to wait for a positive event.
+- A timer a test arms must be cleared (or `unref`'d): a leftover 3s `setTimeout` holds the file's process open 3s past its last test.
+- Tests that start real processes (tmux, the real companion binary, git) keep doing so where that is the point of the test.

@@ -23,6 +23,7 @@ import {
   DELIVER_TIMEOUT_MS,
 } from './pasteImage.js';
 import { SSH_BASE_OPTS } from './ssh.js';
+import { advanceUntilSettled } from './testClock.js';
 
 /**
  * WARDEN-1282 — pasting a clipboard IMAGE into an agent pane.
@@ -655,25 +656,32 @@ describe('deliverPastedImage — the child-process disciplines (the scars)', () 
     assert.match(r.error, /No space left on device/);
   });
 
-  it('a child whose stdio never closes still settles, via the exit grace', async () => {
+  it('a child whose stdio never closes still settles, via the exit grace', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] }); // cross the grace on a mocked clock (WARDEN-2299)
     const child = fakeChild();
     const p = deliverPastedImage({ host: 'box', container: 'c' }, {}, pngHeader(), { spawn: () => child });
     child.stderr.emit('data', 'partial');
     child.emit('exit', 3);          // and 'close' NEVER arrives
-    const r = await p;              // must not hang
+    const r = await advanceUntilSettled(t.mock.timers, p, { step: CLOSE_GRACE_MS, what: 'the paste delivery settling via the exit grace' }); // must not hang
     assert.equal(r.ok, false);
     assert.match(r.error, /partial/);
   });
 
-  it('the grace really is bounded by CLOSE_GRACE_MS', async () => {
+  it('the grace really is bounded by CLOSE_GRACE_MS', async (t) => {
+    // Mocked clock: one millisecond short of the grace must NOT settle it, the full grace must.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const child = fakeChild();
-    const t0 = Date.now();
+    let settled = false;
     const p = deliverPastedImage({ host: 'box', container: 'c' }, {}, pngHeader(), { spawn: () => child });
+    p.then(() => { settled = true; });
     child.emit('exit', 0);
-    await p;
-    const elapsed = Date.now() - t0;
-    assert.ok(elapsed >= CLOSE_GRACE_MS - 50, `settled too fast (${elapsed}ms)`);
-    assert.ok(elapsed < CLOSE_GRACE_MS + 2000, `settled too slow (${elapsed}ms)`);
+    await new Promise((resolve) => setImmediate(resolve)); // the exit handler has armed the grace timer
+    t.mock.timers.tick(CLOSE_GRACE_MS - 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, `settled before the ${CLOSE_GRACE_MS}ms grace elapsed`);
+    t.mock.timers.tick(1);
+    await p; // settles exactly when the grace elapses
+    assert.equal(settled, true);
   });
 
   it('an async stdin EPIPE is CAUGHT, not thrown — it would kill the server', async () => {

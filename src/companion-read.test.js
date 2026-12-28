@@ -43,7 +43,7 @@
 //                 silent (U+FFFD is valid JSON all the way to the user).
 //
 // LOCAL chats and the toggle-off default are byte-for-byte unchanged, and no
-// file under companion/ is touched by this slice. Run: node --test src.
+// file under companion/ is touched by this slice. Run: npm test.
 
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';

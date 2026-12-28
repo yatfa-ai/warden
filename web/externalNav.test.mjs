@@ -1,6 +1,6 @@
 // Unit tests for electron/external-nav.cjs (WARDEN-1906): the classifier that
 // routes window.open / target=_blank / will-navigate to the system browser.
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 

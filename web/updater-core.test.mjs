@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const core = require('../electron/updater-core.cjs');
