@@ -22,6 +22,9 @@ const SPECS = {
   '@/lib/yatfaSessionPane': './yatfaSessionPane.mjs',
   '@/lib/useYatfaAgents': './useYatfaAgents.mjs',
   '@/components/StatusDot': './statusDot.mjs',
+  '@/components/ui/button': './ui.mjs',
+  '@/components/ui/switch': './ui.mjs',
+  '@/components/ui/dropdown-menu': './ui.mjs',
 };
 const rewrite = (code) => {
   let out = code;
@@ -39,6 +42,15 @@ await load('src/lib/electron.ts', 'electron.mjs');
 writeFileSync(join(tmpDir, 'useYatfaAgents.mjs'), 'export function useYatfaAgents() { throw new Error("hook not under test"); }\n');
 writeFileSync(join(tmpDir, 'statusDot.mjs'), `import { createElement as h } from 'react';
 export function StatusDot(p) { return h('i', { 'data-dot': '1', 'data-tone': p.tone, 'data-label': p.label }); }\n`);
+// Radix ui primitives (WARDEN-2303 filter controls) stubbed as plain elements.
+writeFileSync(join(tmpDir, 'ui.mjs'), `import { createElement as h } from 'react';
+export const Button = ({ children, variant, size, asChild, ...p }) => h('button', p, children);
+export const Switch = ({ checked, onCheckedChange, size, ...p }) => h('button', { role: 'switch', 'aria-checked': String(!!checked), ...p });
+export const DropdownMenu = ({ children }) => h('div', null, children);
+export const DropdownMenuTrigger = ({ children }) => children;
+export const DropdownMenuContent = ({ children }) => h('div', { role: 'menu' }, children);
+export const DropdownMenuCheckboxItem = ({ children, checked, onSelect, onCheckedChange, ...p }) => h('div', { role: 'menuitemcheckbox', 'aria-checked': String(!!checked), ...p }, children);
+`);
 await load('src/components/sidebar/YatfaAgentsSection.tsx', 'YatfaAgentsSection.mjs');
 
 const L = await import(join(tmpDir, 'yatfaAgents.mjs'));
@@ -111,6 +123,8 @@ const agent = (id, name, extra = {}) => ({
 });
 const stateOf = (agents) => L.applyYatfaFrame(L.INITIAL_YATFA_AGENTS, JSON.stringify({ type: 'agents', version: 'v1', projects: [{ id: 'p1', name: 'Alpha', agents }] }));
 const render = (state, props) => renderToStaticMarkup(React.createElement(V.YatfaAgentsView, { state, ...props }));
+// The agent ROWS' buttons only (the filter controls render buttons too).
+const rowButtons = (html) => html.match(/<button[^>]*data-testid="yatfa-agent-[^"]*"/g) ?? [];
 const chat = (container) => ({ id: `box:${container}`, key: container, kind: 'yatfa', host: 'box', container, active: true });
 
 test('sidebar: running + unmatched is ONE button to the session pane; matched keeps its terminal button; not-running stays inert', () => {
@@ -119,16 +133,16 @@ test('sidebar: running + unmatched is ONE button to the session pane; matched ke
     agent(A2, 'matched-running', { running: true, container_name: 'm2' }),
     agent(A3, 'stopped', { running: false }),
   ]);
-  const html = render(s, { chats: [chat('m2')], onOpenChat: () => {} });
-  assert.equal((html.match(/<button/g) ?? []).length, 2);
+  const html = render(s, { chats: [chat('m2')], onOpenChat: () => {}, filter: { projects: [], roles: [], showStopped: true } });
+  assert.equal(rowButtons(html).length, 2);
   assert.match(html, new RegExp(`<button[^>]*title="Open its session"[^>]*data-testid="yatfa-agent-${A1}"`));
   assert.match(html, new RegExp(`<button[^>]*title="Open its terminal"[^>]*data-testid="yatfa-agent-${A2}"`));
   assert.match(html, new RegExp(`<div[^>]*data-testid="yatfa-agent-${A3}"`));
 });
 
 test('sidebar: without an open handler, or with a non-UUID agent id, a running row is inert', () => {
-  assert.doesNotMatch(render(stateOf([agent(A1, 'r', { running: true })]), { chats: [] }), /<button/);
-  assert.doesNotMatch(render(stateOf([agent('a1', 'r', { running: true })]), { chats: [], onOpenChat: () => {} }), /<button/);
+  assert.equal(rowButtons(render(stateOf([agent(A1, 'r', { running: true })]), { chats: [] })).length, 0);
+  assert.equal(rowButtons(render(stateOf([agent('a1', 'r', { running: true })]), { chats: [], onOpenChat: () => {} })).length, 0);
 });
 
 test('sidebar source: the session click opens the yatfa-session pane id through the same onOpenChat', () => {

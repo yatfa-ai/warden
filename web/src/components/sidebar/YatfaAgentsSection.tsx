@@ -7,17 +7,33 @@
 // `yatfaAgents` Experimental switch (ChatSidebar mounts it only while on).
 //
 // `YatfaAgentsView` is the pure render (state in, markup out); `YatfaAgentsSection`
-// wires it to the feed hook and decides whether to show at all: only when the list
-// is non-empty or access has ended.
+// wires it to the feed hook and decides whether to show at all: only when the account
+// has any agent or access has ended. The section owns the filter state (WARDEN-2303):
+// running agents only by default, a "Show stopped" switch and project / type pickers.
 
+import { useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { StatusDot } from '@/components/StatusDot';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Switch } from '@/components/ui/switch';
 import { useYatfaAgents } from '@/lib/useYatfaAgents';
 import {
   ACCESS_ENDED_LINE,
+  DEFAULT_YATFA_AGENT_FILTER,
+  filterYatfaGroups,
   groupYatfaProjects,
   isAccessEnded,
+  isYatfaFilterActive,
   matchYatfaAgentToChat,
+  yatfaFilterOptions,
   type MatchableChat,
+  type YatfaAgentFilter,
   type YatfaAgentsState,
 } from '@/lib/yatfaAgents';
 import { yatfaSessionPaneId } from '@/lib/yatfaSessionPane';
@@ -32,18 +48,71 @@ export interface YatfaAgentsViewProps {
    * or — for a running agent with no Docker match — with its `yatfa-session:<id>` pane id.
    */
   onOpenChat?: (id: string) => void;
+  /** What the section lists (default: running agents only, every project and type). */
+  filter?: YatfaAgentFilter;
+  onFilterChange?: (filter: YatfaAgentFilter) => void;
 }
 
-/** Does the section have anything to say? Empty-and-fine renders nothing. */
+const toggle = (list: readonly string[], id: string): string[] =>
+  list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+
+/** A multi-select picker: a trigger that shows how many are chosen, a menu of checkbox rows. */
+function FilterPicker({ label, testId, options, selected, onChange }: {
+  label: string;
+  testId: string;
+  options: readonly { id: string; name: string; count: number }[];
+  selected: readonly string[];
+  onChange: (next: string[]) => void;
+}) {
+  const chosen = options.filter((o) => selected.includes(o.id)).length;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="outline" size="xs" className="min-w-0 flex-1 justify-between" data-testid={testId}>
+          <span className="truncate">{chosen > 0 ? `${label} · ${chosen}` : label}</span>
+          <ChevronDown aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-w-60">
+        {options.map((o) => (
+          <DropdownMenuCheckboxItem
+            key={o.id}
+            checked={selected.includes(o.id)}
+            onSelect={(e) => e.preventDefault()}
+            onCheckedChange={() => onChange(toggle(selected, o.id))}
+            data-testid={`${testId}-option-${o.id}`}
+          >
+            <span className="min-w-0 flex-1 wrap-anywhere">{o.name}</span>
+            <span className="flex-none text-muted-foreground">{o.count}</span>
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Does the section have anything to say? An account with no agent at all renders nothing; one with only stopped agents still does (the filter must stay reachable). */
 function yatfaSectionVisible(state: YatfaAgentsState): boolean {
   return isAccessEnded(state) || state.projects.some((p) => p.agents.length > 0);
 }
 
-export function YatfaAgentsView({ state, reconnecting = false, chats = [], onOpenChat }: YatfaAgentsViewProps) {
+export function YatfaAgentsView({
+  state,
+  reconnecting = false,
+  chats = [],
+  onOpenChat,
+  filter = DEFAULT_YATFA_AGENT_FILTER,
+  onFilterChange = () => {},
+}: YatfaAgentsViewProps) {
   if (!yatfaSectionVisible(state)) return null;
   const accessEnded = isAccessEnded(state);
-  const groups = accessEnded ? [] : groupYatfaProjects(state.projects);
-  const total = groups.reduce((n, g) => n + g.agents.length, 0);
+  const allGroups = accessEnded ? [] : groupYatfaProjects(state.projects);
+  const groups = filterYatfaGroups(allGroups, filter);
+  const count = (gs: readonly { agents: readonly unknown[] }[]) => gs.reduce((n, g) => n + g.agents.length, 0);
+  const shown = count(groups);
+  const total = count(allGroups);
+  const options = yatfaFilterOptions(allGroups);
+  const narrowed = filter.projects.length > 0 || filter.roles.length > 0;
 
   return (
     <>
@@ -55,7 +124,7 @@ export function YatfaAgentsView({ state, reconnecting = false, chats = [], onOpe
         yatfa
         {!accessEnded && (
           <span className="ml-auto font-normal normal-case tracking-normal text-muted-foreground">
-            {reconnecting ? 'reconnecting…' : `${total} agent${total === 1 ? '' : 's'}`}
+            {reconnecting ? 'reconnecting…' : shown === total ? `${total} agent${total === 1 ? '' : 's'}` : `${shown} of ${total} agent${total === 1 ? '' : 's'}`}
           </span>
         )}
       </div>
@@ -65,6 +134,52 @@ export function YatfaAgentsView({ state, reconnecting = false, chats = [], onOpe
         </p>
       ) : (
         <div className="flex flex-col gap-0.5 px-1 pb-1">
+          <div className="flex flex-col gap-1 px-1.5 pb-1" data-testid="yatfa-agents-filter">
+            <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <Switch
+                size="sm"
+                checked={filter.showStopped}
+                onCheckedChange={(showStopped) => onFilterChange({ ...filter, showStopped })}
+                data-testid="yatfa-filter-show-stopped"
+              />
+              Show stopped
+            </label>
+            <div className="flex gap-1">
+              <FilterPicker
+                label="Projects"
+                testId="yatfa-filter-projects"
+                options={options.projects}
+                selected={filter.projects}
+                onChange={(projects) => onFilterChange({ ...filter, projects })}
+              />
+              <FilterPicker
+                label="Types"
+                testId="yatfa-filter-roles"
+                options={options.roles.map((r) => ({ id: r.role, name: r.role, count: r.count }))}
+                selected={filter.roles}
+                onChange={(roles) => onFilterChange({ ...filter, roles })}
+              />
+            </div>
+          </div>
+          {shown === 0 && !narrowed && !filter.showStopped && (
+            <p className="px-1.5 pb-1 text-[11.5px] text-muted-foreground" data-testid="yatfa-no-running">
+              No running agents
+            </p>
+          )}
+          {shown === 0 && isYatfaFilterActive(filter) && (
+            <div className="flex items-center gap-1 px-1.5 pb-1 text-[11.5px] text-muted-foreground" data-testid="yatfa-no-match">
+              <span className="min-w-0 flex-1">No agents match this filter</span>
+              <Button
+                type="button"
+                variant="link"
+                size="xs"
+                data-testid="yatfa-filter-clear"
+                onClick={() => onFilterChange(DEFAULT_YATFA_AGENT_FILTER)}
+              >
+                Clear filter
+              </Button>
+            </div>
+          )}
           {groups.map((g) => (
             <div key={g.id ?? 'other'} className="flex flex-col" data-testid={`yatfa-project-${g.id ?? 'other'}`}>
               <div className="flex items-baseline gap-1.5 px-1.5 pt-1 text-[10.5px] font-medium text-muted-foreground">
@@ -128,5 +243,16 @@ export function YatfaAgentsView({ state, reconnecting = false, chats = [], onOpe
 
 export function YatfaAgentsSection({ chats, onOpenChat }: Pick<YatfaAgentsViewProps, 'chats' | 'onOpenChat'>) {
   const { state, reconnecting } = useYatfaAgents();
-  return <YatfaAgentsView state={state} reconnecting={reconnecting} chats={chats} onOpenChat={onOpenChat} />;
+  // Session-only: the filter resets on reload (persisting it is its own slice).
+  const [filter, setFilter] = useState<YatfaAgentFilter>(DEFAULT_YATFA_AGENT_FILTER);
+  return (
+    <YatfaAgentsView
+      state={state}
+      reconnecting={reconnecting}
+      chats={chats}
+      onOpenChat={onOpenChat}
+      filter={filter}
+      onFilterChange={setFilter}
+    />
+  );
 }

@@ -25,6 +25,9 @@ const SPECS = {
   '@/lib/yatfaSessionPane': './yatfaSessionPane.mjs',
   '@/lib/useYatfaAgents': './useYatfaAgents.mjs',
   '@/components/StatusDot': './statusDot.mjs',
+  '@/components/ui/button': './ui.mjs',
+  '@/components/ui/switch': './ui.mjs',
+  '@/components/ui/dropdown-menu': './ui.mjs',
 };
 const rewrite = (code) => {
   let out = code;
@@ -41,11 +44,21 @@ await load('src/lib/yatfaSessionPane.ts', 'yatfaSessionPane.mjs');
 writeFileSync(join(tmpDir, 'useYatfaAgents.mjs'), 'export function useYatfaAgents() { throw new Error("hook not under test"); }\n');
 writeFileSync(join(tmpDir, 'statusDot.mjs'), `import { createElement as h } from 'react';
 export function StatusDot(p) { return h('i', { 'data-dot': '1', 'data-tone': p.tone, 'data-label': p.label }); }\n`);
+// The ui primitives are Radix wrappers (portals, no DOM here): stubbed as plain
+// elements, with the dropdown content always rendered so its options are assertable.
+writeFileSync(join(tmpDir, 'ui.mjs'), `import { createElement as h } from 'react';
+export const Button = ({ children, variant, size, asChild, ...p }) => h('button', p, children);
+export const Switch = ({ checked, onCheckedChange, size, ...p }) => h('button', { role: 'switch', 'aria-checked': String(!!checked), ...p });
+export const DropdownMenu = ({ children }) => h('div', null, children);
+export const DropdownMenuTrigger = ({ children }) => children;
+export const DropdownMenuContent = ({ children }) => h('div', { role: 'menu' }, children);
+export const DropdownMenuCheckboxItem = ({ children, checked, onSelect, onCheckedChange, ...p }) => h('div', { role: 'menuitemcheckbox', 'aria-checked': String(!!checked), ...p }, children);
+`);
 await load('src/components/sidebar/YatfaAgentsSection.tsx', 'YatfaAgentsSection.mjs');
 
 const L = await import(join(tmpDir, 'yatfaAgents.mjs'));
 const V = await import(join(tmpDir, 'YatfaAgentsSection.mjs'));
-const { applyYatfaFrame, groupYatfaProjects, INITIAL_YATFA_AGENTS, ACCESS_ENDED_LINE } = L;
+const { applyYatfaFrame, groupYatfaProjects, INITIAL_YATFA_AGENTS, ACCESS_ENDED_LINE, DEFAULT_YATFA_AGENT_FILTER } = L;
 
 const agent = (id, name, extra = {}) => ({
   id, name, container_name: `c-${id}`, role: 'worker', project_id: 'p1', project_name: 'Alpha',
@@ -138,9 +151,12 @@ test('grouping: an agent with no project goes to a trailing "Other" group, never
 });
 
 const render = (state, props = {}) => renderToStaticMarkup(React.createElement(V.YatfaAgentsView, { state, ...props }));
+const ALL = { ...DEFAULT_YATFA_AGENT_FILTER, showStopped: true };
+// Only the agent ROWS' buttons, not the filter controls'.
+const rowButtons = (html) => html.match(/<button[^>]*data-testid="yatfa-agent-[^"]*"/g) ?? [];
 
 test('markup: two projects render two groups with counts, running and waiting markers', () => {
-  const html = render(applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame(TWO)));
+  const html = render(applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame(TWO)), { filter: ALL });
   assert.match(html, /data-testid="yatfa-project-p1"/);
   assert.match(html, /data-testid="yatfa-project-p2"/);
   assert.ok(html.indexOf('yatfa-project-p1') < html.indexOf('yatfa-project-p2'));
@@ -150,7 +166,8 @@ test('markup: two projects render two groups with counts, running and waiting ma
   assert.equal((html.match(/data-label="running"/g) ?? []).length, 2);
   assert.equal((html.match(/data-label="not running"/g) ?? []).length, 1);
   assert.doesNotMatch(html, /null/);
-  assert.doesNotMatch(html, /<button|onclick/i);
+  assert.equal(rowButtons(html).length, 0);
+  assert.doesNotMatch(html, /onclick/i);
 });
 
 test('reducer carries containerName/hostName and tolerates a missing or odd host', () => {
@@ -212,10 +229,10 @@ const ONE = [{ id: 'p1', name: 'Alpha', agents: [
 test('markup: a matched row is ONE button wired to the open path; an unmatched row stays inert', () => {
   const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame(ONE));
   const chats = [chat('box-a', 'acme-worker-2'), chat('box-a', 'acme-worker-3'), chat('box-b', 'acme-worker-3')];
-  const html = render(s, { chats, onOpenChat: () => {} });
+  const html = render(s, { chats, onOpenChat: () => {}, filter: ALL });
   assert.equal((html.match(/data-testid="yatfa-agent-a1"/g) ?? []).length, 1);
   assert.equal((html.match(/data-testid="yatfa-agent-a2"/g) ?? []).length, 1);
-  assert.equal((html.match(/<button/g) ?? []).length, 1);
+  assert.equal(rowButtons(html).length, 1);
   assert.match(html, /<button[^>]*title="Open its terminal"[^>]*data-testid="yatfa-agent-a1"/);
   assert.match(html, /<div[^>]*data-testid="yatfa-agent-a2"/);
   assert.match(html, />acme-worker-2</);
@@ -223,8 +240,8 @@ test('markup: a matched row is ONE button wired to the open path; an unmatched r
 
 test('markup: without chats or an open handler no row is a button', () => {
   const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame(ONE));
-  assert.doesNotMatch(render(s), /<button/);
-  assert.doesNotMatch(render(s, { chats: [chat('box-a', 'acme-worker-2')] }), /<button/);
+  assert.equal(rowButtons(render(s, { filter: ALL })).length, 0);
+  assert.equal(rowButtons(render(s, { filter: ALL, chats: [chat('box-a', 'acme-worker-2')] })).length, 0);
 });
 
 test('the click calls onOpenChat with the matched chat key || id', () => {
@@ -269,4 +286,158 @@ test('source guard: the hook opens its EventSource only when enabled, closes it,
   assert.match(src, /if \(name === 'ended'\) \{ done = true; es\.close\(\); \}/);
   assert.match(src, /source\?\.close\(\)/);
   assert.match(src, /\/api\/yatfa\/agents\/stream/);
+});
+
+// ---- filter (WARDEN-2303) ---------------------------------------------------
+
+// 2 projects, 5 agents, 2 stopped: Alpha{a1 worker run, a2 worker stop, a3 reviewer run}, Beta{b1 worker run, b2 null-role stop}.
+const FIVE = [
+  { id: 'pa', name: 'Alpha', agents: [
+    agent('a1', 'a-one', { project_id: 'pa', project_name: 'Alpha', running: true }),
+    agent('a2', 'a-two', { project_id: 'pa', project_name: 'Alpha', running: false }),
+    agent('a3', 'a-three', { project_id: 'pa', project_name: 'Alpha', running: true, role: 'reviewer' }),
+  ] },
+  { id: 'pb', name: 'Beta', agents: [
+    agent('b1', 'b-one', { project_id: 'pb', project_name: 'Beta', running: true }),
+    agent('b2', 'b-two', { project_id: 'pb', project_name: 'Beta', running: false, role: null }),
+  ] },
+];
+const fiveState = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame(FIVE));
+const fiveGroups = groupYatfaProjects(fiveState.projects);
+const ids = (groups) => groups.flatMap((g) => g.agents.map((a) => a.id));
+const flt = (extra) => ({ ...DEFAULT_YATFA_AGENT_FILTER, ...extra });
+
+test('filter: the default hides stopped agents; showStopped reveals them', () => {
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, DEFAULT_YATFA_AGENT_FILTER)), ['a1', 'a3', 'b1']);
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ showStopped: true }))), ['a1', 'a3', 'a2', 'b1', 'b2']);
+  assert.equal(DEFAULT_YATFA_AGENT_FILTER.showStopped, false);
+  assert.equal(L.isYatfaFilterActive(DEFAULT_YATFA_AGENT_FILTER), false);
+});
+
+test('filter: project, type and their AND combination', () => {
+  const all = { showStopped: true };
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ ...all, projects: ['pa'] }))), ['a1', 'a3', 'a2']);
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ ...all, roles: ['worker'] }))), ['a1', 'a2', 'b1']);
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ ...all, projects: ['pa'], roles: ['worker'] }))), ['a1', 'a2']);
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ projects: ['pa'], roles: ['worker'] }))), ['a1']);
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ projects: ['pa', 'pb'], roles: ['reviewer', 'worker'] }))), ['a1', 'a3', 'b1']);
+  assert.equal(L.isYatfaFilterActive(flt({ roles: ['worker'] })), true);
+  assert.equal(L.isYatfaFilterActive(flt({ showStopped: true })), true);
+});
+
+test('filter: a group left empty is dropped; an unmatched combination is empty', () => {
+  assert.deepEqual(L.filterYatfaGroups(fiveGroups, flt({ roles: ['reviewer'] })).map((g) => g.id), ['pa']);
+  assert.deepEqual(L.filterYatfaGroups(fiveGroups, flt({ projects: ['pb'], roles: ['reviewer'] })), []);
+});
+
+test('filter: the "Other" group is selectable by its sentinel id', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([
+    { id: 'p0', name: 'Aardvark', agents: [agent('n1', 'loose', { project_id: null, project_name: null, running: true })] },
+    ...FIVE,
+  ]));
+  const groups = groupYatfaProjects(s.projects);
+  const opts = L.yatfaFilterOptions(groups);
+  assert.ok(opts.projects.some((p) => p.id === L.OTHER_PROJECT_FILTER_ID && p.name === 'Other' && p.count === 1));
+  assert.deepEqual(ids(L.filterYatfaGroups(groups, flt({ projects: [L.OTHER_PROJECT_FILTER_ID] }))), ['n1']);
+});
+
+test('filter: a null-role agent is hidden once a type is selected', () => {
+  assert.ok(ids(L.filterYatfaGroups(fiveGroups, flt({ showStopped: true }))).includes('b2'));
+  assert.ok(!ids(L.filterYatfaGroups(fiveGroups, flt({ showStopped: true, roles: ['worker', 'reviewer'] }))).includes('b2'));
+});
+
+test('filter: a vanished selected project or type is ignored instead of emptying the list', () => {
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ projects: ['gone'] }))), ['a1', 'a3', 'b1']);
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ roles: ['ghost'] }))), ['a1', 'a3', 'b1']);
+  assert.deepEqual(ids(L.filterYatfaGroups(fiveGroups, flt({ projects: ['gone', 'pb'] }))), ['b1']);
+});
+
+test('filter options come from ALL agents, whatever is selected or running', () => {
+  const opts = L.yatfaFilterOptions(fiveGroups);
+  assert.deepEqual(opts.projects, [{ id: 'pa', name: 'Alpha', count: 3 }, { id: 'pb', name: 'Beta', count: 2 }]);
+  assert.deepEqual(opts.roles, [{ role: 'reviewer', count: 1 }, { role: 'worker', count: 3 }]);
+});
+
+test('markup: the default shows the 3 running rows, "3 of 5 agents", and the controls', () => {
+  const html = render(fiveState);
+  assert.deepEqual([...html.matchAll(/data-testid="(yatfa-agent-[a-z0-9]+)"/g)].map((m) => m[1]), ['yatfa-agent-a1', 'yatfa-agent-a3', 'yatfa-agent-b1']);
+  assert.match(html, />3 of 5 agents</);
+  assert.match(html, /data-testid="yatfa-filter-show-stopped"[^>]*>|role="switch" aria-checked="false"/);
+  assert.match(html, /data-testid="yatfa-filter-projects"/);
+  assert.match(html, /data-testid="yatfa-filter-roles"/);
+  assert.doesNotMatch(html, /data-testid="yatfa-no-match"|data-testid="yatfa-no-running"/);
+});
+
+test('markup: showStopped lists all 5 and the count is plain "5 agents"', () => {
+  const html = render(fiveState, { filter: ALL });
+  assert.equal((html.match(/data-testid="yatfa-agent-/g) ?? []).length, 5);
+  assert.match(html, />5 agents</);
+  assert.match(html, /role="switch" aria-checked="true"/);
+});
+
+test('markup: project A + type worker shows exactly the matching rows and group counts', () => {
+  const html = render(fiveState, { filter: flt({ projects: ['pa'], roles: ['worker'], showStopped: true }) });
+  assert.deepEqual([...html.matchAll(/data-testid="(yatfa-agent-[a-z0-9]+)"/g)].map((m) => m[1]), ['yatfa-agent-a1', 'yatfa-agent-a2']);
+  assert.doesNotMatch(html, /data-testid="yatfa-project-pb"/);
+  assert.match(html, />2 of 5 agents</);
+  assert.match(html, /Projects · 1/);
+  assert.match(html, /Types · 1/);
+});
+
+test('markup: an all-stopped account still renders the controls and "No running agents"', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'Alpha', agents: [agent('a1', 'x'), agent('a2', 'y')] }]));
+  const html = render(s);
+  assert.match(html, /data-testid="yatfa-no-running"[^>]*>No running agents</);
+  assert.match(html, /data-testid="yatfa-filter-show-stopped"/);
+  assert.doesNotMatch(html, /data-testid="yatfa-agent-/);
+  assert.doesNotMatch(html, /yatfa-no-match/);
+  assert.match(render(s, { filter: ALL }), /data-testid="yatfa-agent-a1"/);
+});
+
+test('markup: a filter matching nothing shows one line and a Clear filter button that resets to the default', () => {
+  let got = null;
+  const html = render(fiveState, { filter: flt({ projects: ['pb'], roles: ['reviewer'] }), onFilterChange: (f) => { got = f; } });
+  assert.equal((html.match(/No agents match this filter/g) ?? []).length, 1);
+  assert.match(html, /<button[^>]*data-testid="yatfa-filter-clear"[^>]*>Clear filter</);
+  assert.doesNotMatch(html, /yatfa-no-running|data-testid="yatfa-agent-/);
+  // The button's handler is the reset (rendered output carries no handlers; walk the element tree).
+  const tree = V.YatfaAgentsView({ state: fiveState, filter: flt({ projects: ['pb'], roles: ['reviewer'] }), onFilterChange: (f) => { got = f; } });
+  const find = (n) => {
+    if (Array.isArray(n)) return n.map(find).find(Boolean);
+    if (!n || typeof n !== 'object' || !n.props) return null;
+    return n.props['data-testid'] === 'yatfa-filter-clear' ? n : find(n.props.children);
+  };
+  find(tree).props.onClick();
+  assert.deepEqual(got, DEFAULT_YATFA_AGENT_FILTER);
+});
+
+test('markup: access_ended keeps precedence — no controls, no rows', () => {
+  const html = render(applyYatfaFrame(fiveState, frame({ type: 'ended', state: 'access_ended', message: 'x' })), { filter: ALL });
+  assert.match(html, new RegExp(ACCESS_ENDED_LINE));
+  assert.doesNotMatch(html, /yatfa-agents-filter|data-testid="yatfa-agent-/);
+});
+
+test('rows under the filter: Docker-matched stopped agent appears only after Show stopped; session pane and inert rows hold', () => {
+  const s = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'Alpha', agents: [
+    agent('d1', 'docker-stopped', { container_name: 'c-d1', running: false }),
+    agent('11111111-2222-3333-4444-555555555555', 'pane-running', { container_name: null, running: true }),
+    agent('r2', 'docker-running', { container_name: 'c-r2', running: true }),
+  ] }]));
+  const chats = [chat('box', 'c-d1'), chat('box', 'c-r2')];
+  const def = render(s, { chats, onOpenChat: () => {} });
+  assert.doesNotMatch(def, /yatfa-agent-d1/);
+  assert.match(def, /<button[^>]*title="Open its session"[^>]*data-testid="yatfa-agent-11111111-2222-3333-4444-555555555555"/);
+  assert.match(def, /<button[^>]*title="Open its terminal"[^>]*data-testid="yatfa-agent-r2"/);
+  const all = render(s, { chats, onOpenChat: () => {}, filter: ALL });
+  assert.match(all, /<button[^>]*title="Open its terminal"[^>]*data-testid="yatfa-agent-d1"/);
+  // A stopped agent with no Docker match stays inert.
+  const s2 = applyYatfaFrame(INITIAL_YATFA_AGENTS, agentsFrame([{ id: 'p1', name: 'A', agents: [agent('z1', 'z', { container_name: null, running: false })] }]));
+  assert.match(render(s2, { chats, onOpenChat: () => {}, filter: ALL }), /<div[^>]*data-testid="yatfa-agent-z1"/);
+});
+
+test('source guard: the section owns the filter state, the view is controlled', () => {
+  const src = readFileSync(resolve(__dirname, 'src/components/sidebar/YatfaAgentsSection.tsx'), 'utf8');
+  assert.match(src, /useState<YatfaAgentFilter>\(DEFAULT_YATFA_AGENT_FILTER\)/);
+  assert.match(src, /filter=\{filter\}/);
+  assert.match(src, /onFilterChange=\{setFilter\}/);
 });
