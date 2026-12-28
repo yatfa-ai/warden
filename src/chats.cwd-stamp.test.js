@@ -299,7 +299,9 @@ describe('stampCatalogCwd + discovery sites (WARDEN-2234)', () => {
     const aliveS = async () => ({ ok: true, alive: new Set(['s']) });
     const cfg = {};
     const deps = (runLocalTmux, extra = {}) => ({
-      runLocalTmux, localAliveSessions: aliveS, discover: async () => ({ ok: true, chats: [] }), ...extra,
+      runLocalTmux, localAliveSessions: aliveS, discover: async () => ({ ok: true, chats: [] }),
+      armLocalClosedHook: async () => true, // WARDEN-2311: these tests count runLocalTmux calls; arming is covered in closed-shells.test.js
+      ...extra,
     });
 
     it('discoverHost: tab shape persists cwd + activity into chats.json', async () => {
