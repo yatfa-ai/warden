@@ -29,6 +29,7 @@ import { useSetYatfaAgentFilter, useSetYatfaOpenWith, useYatfaAgentFilter, useYa
 import {
   ACCESS_ENDED_LINE,
   DEFAULT_YATFA_AGENT_FILTER,
+  explainYatfaNotOpenable,
   filterYatfaGroups,
   groupYatfaProjects,
   isAccessEnded,
@@ -263,9 +264,29 @@ export function YatfaAgentsView({
                     {body}
                   </button>
                 ) : (
-                  <div key={a.id} className={cls} data-testid={`yatfa-agent-${a.id}`}>
-                    {body}
-                  </div>
+                  (() => {
+                    // A row that cannot open says why (WARDEN-2317) — only when it is meant
+                    // to be openable at all; a read-only render (no handler) adds nothing.
+                    const why = onOpenChat ? explainYatfaNotOpenable(a, target) : null;
+                    return why ? (
+                      <div
+                        key={a.id}
+                        className={`${cls} flex-wrap`}
+                        title={why}
+                        aria-disabled="true"
+                        data-testid={`yatfa-agent-${a.id}`}
+                      >
+                        {body}
+                        <span className="basis-full pl-[15px] text-[10px] text-muted-foreground" data-testid={`yatfa-agent-${a.id}-why`}>
+                          {why}
+                        </span>
+                      </div>
+                    ) : (
+                      <div key={a.id} className={cls} data-testid={`yatfa-agent-${a.id}`}>
+                        {body}
+                      </div>
+                    );
+                  })()
                 );
               })}
             </div>
