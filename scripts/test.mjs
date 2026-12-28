@@ -19,7 +19,9 @@
  *      `{ timeout }` on a test overrides it.
  *   2. PER FILE         WARDEN_TEST_FILE_TIMEOUT_MS  (default 120000)
  *      node's own `--test-timeout` (a whole-file bound on Node 20): catches a
- *      file whose handles never drain after its tests settled.
+ *      file whose handles never drain after its tests settled. On Node 24 it is a
+ *      timer inside the file's own process, so it cannot stop a BLOCKED loop —
+ *      limit 3 does.
  *   3. WHOLE RUN        WARDEN_TEST_RUN_TIMEOUT_MS  (default 240000)
  *      the process group is killed and the run exits 124 with a message — the
  *      backstop for a test that blocks its event loop (a sync read on a FIFO),

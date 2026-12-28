@@ -47,3 +47,27 @@ export function within(promise, what, ms = 5000) {
   });
   return Promise.race([promise, bound]).finally(() => clearTimeout(timer));
 }
+
+/**
+ * Round-trip barrier for a `ws` client socket (WARDEN-2299): resolves once the
+ * server has processed EVERY frame this client sent before the call. A websocket
+ * receiver handles frames strictly in order and answers a ping with a pong at the
+ * protocol level, so the pong can only arrive after the earlier text frames were
+ * dispatched to the server's message handlers. Use it instead of a fixed
+ * `sleep(N)` standing in for "the server has seen my frames" (a sleep is a margin
+ * that shrinks under CPU load; this is an acknowledgement).
+ */
+export function wsBarrier(ws, what = 'the server to acknowledge earlier frames (pong)', ms = 5000) {
+  const ponged = new Promise((res) => ws.once('pong', res));
+  ws.ping();
+  return within(ponged, what, ms);
+}
+
+/** Close a `ws` client and resolve once the close handshake completed, i.e. the
+ *  server answered it (so its 'close' handler has been triggered). */
+export function wsClose(ws, what = 'the websocket close handshake to complete', ms = 5000) {
+  if (ws.readyState === ws.CLOSED) return Promise.resolve();
+  const closed = new Promise((res) => ws.once('close', res));
+  ws.close();
+  return within(closed, what, ms);
+}

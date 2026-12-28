@@ -70,15 +70,19 @@ describe('scripts/test.mjs limits', () => {
     assert.match(r.out, /inner hang/);
   });
 
-  it('a test that blocks its own event loop is stopped by the per-file limit, and the run still ends', async () => {
+  // Which limit stops a blocked event loop depends on the Node line: on Node 20 the per-file limit
+  // (`--test-timeout`) is enforced from the parent and fires; on Node 24 it is a timer inside the
+  // blocked file's own process and cannot, so the whole-run limit kills the group (exit 124). The
+  // guarantee either way: the run ENDS, red, naming the limit — never a silent hang.
+  it('a test that blocks its own event loop cannot hang the run: a limit ends it, red and named', async () => {
     const f = write('block.test.js', `
       import { it } from 'node:test';
       it('blocks the event loop (no timer can fire)', () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); });
     `);
-    const r = await run(f, { WARDEN_TEST_TIMEOUT_MS: '400', WARDEN_TEST_FILE_TIMEOUT_MS: '1500', WARDEN_TEST_RUN_TIMEOUT_MS: '15000' });
+    const r = await run(f, { WARDEN_TEST_TIMEOUT_MS: '400', WARDEN_TEST_FILE_TIMEOUT_MS: '1500', WARDEN_TEST_RUN_TIMEOUT_MS: '6000' });
     assert.notStrictEqual(r.code, 0, r.out);
-    assert.match(r.out, /timed out after 1500ms/);
-    assert.ok(r.ms < 15000, `ended by the file limit (${r.ms}ms)`);
+    assert.match(r.out, /timed out after 1500ms|the run exceeded 6s and was killed/);
+    assert.ok(r.ms < 12000, `ended by a limit, not left to hang (${r.ms}ms)`);
   });
 
   it('the whole-run limit kills the process group and exits 124 with a message', async () => {

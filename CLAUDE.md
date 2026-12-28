@@ -76,7 +76,9 @@ something that never happens leaves your shell silent until the tool kills it (3
 **Waiting in a test — pick the primitive, in this order:**
 1. **Await the thing itself.** A gate/latch the test controls is `deferred()` (`src/testGate.js`); bound every test-side await on one with
    `within(promise, 'what you are waiting for', ms)` so a regression is a failure naming it within seconds, not a hang. Prefer an
-   event/promise the fake releases over any timer.
+   event/promise the fake releases over any timer. For "the server has handled the frames/close I just sent" over a `ws` client, use
+   `wsBarrier(ws)` (ping/pong round trip) or `wsClose(ws)` (close handshake) from `src/testGate.js` — never `sleep(100)`: a margin that
+   is enough when idle is a false red under CPU load.
 2. **Poll for a condition** with `pollUntil(fn, { what, timeout })` (`src/testWait.js`) — never a fixed `sleep` that only waits for something to happen.
 3. **Testing a timeout? Do not wait it out.** Shorten it through the code's own option (`{ timeout: 60 }`, `settleMs`, an injected `sleepImpl`/`now`),
    or control the clock: `t.mock.timers.enable({ apis: ['setTimeout'] })` + `advanceUntilSettled(t.mock.timers, promise, { step, what })`
