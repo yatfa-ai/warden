@@ -1,6 +1,9 @@
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert';
 import { send, sendKey, spawn, kill } from './tmux.js';
+import os from 'node:os';
+import path from 'node:path';
+import { buildCleanExitArgv } from './restorePrompt.js';
 
 // WARDEN-254: multiline send must deliver one bracketed paste (+ a single
 // submit), not N line-by-line submits. These tests drive the actual argv
@@ -196,7 +199,8 @@ describe('tmux spawn() — exact new-session argv (WARDEN-386)', () => {
       cwd: '',
       cmd: '"C:\\Program Files\\npm\\claude.cmd" --resume abc123 --dangerously-skip-permissions',
     };
-    await spawn(chat, {}, { runTmux: fn, isCompanionTransportEnabled: () => false });
+    // Native Windows local has no `sh`, so the WARDEN-2319 clean-exit wrapper is off.
+    await spawn(chat, {}, { runTmux: fn, isCompanionTransportEnabled: () => false, isNativeLocal: () => true });
     assert.deepStrictEqual(calls[0].args, [
       'new-session', '-d', '-s', 'resume-abc', '-x', '120', '-y', '32',
       'C:\\Program Files\\npm\\claude.cmd', '--resume', 'abc123', '--dangerously-skip-permissions',
@@ -251,10 +255,13 @@ describe('tmux spawn() — exact new-session argv (WARDEN-386)', () => {
     const { fn, calls } = recordingRun();
     const spawnSession = neverRun(); // companion must NOT be used for a local chat
     const chat = { host: '(local)', session: 's', cwd: '/tmp/x', cmd: 'bash' };
-    await spawn(chat, {}, { runTmux: fn, isCompanionTransportEnabled: () => true, spawnSession });
+    const closedSessionsPath = path.join(os.tmpdir(), 'warden-tmux-test-closed', 'closed-sessions');
+    await spawn(chat, {}, { runTmux: fn, isCompanionTransportEnabled: () => true, spawnSession, isNativeLocal: () => false, closedSessionsPath });
     assert.strictEqual(fn.mock.callCount(), 1, 'local chat used runTmux');
     assert.strictEqual(spawnSession.mock.callCount(), 0, 'local chat did NOT route through the companion');
-    assert.deepStrictEqual(calls[0].args, ['new-session', '-d', '-s', 's', '-x', '120', '-y', '32', '-c', '/tmp/x', 'bash']);
+    // WARDEN-2319: a local own-command chat's program is the clean-exit wrapper.
+    assert.deepStrictEqual(calls[0].args, ['new-session', '-d', '-s', 's', '-x', '120', '-y', '32', '-c', '/tmp/x',
+      ...buildCleanExitArgv(closedSessionsPath, 's', ['bash'])]);
   });
 });
 

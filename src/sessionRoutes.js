@@ -1,6 +1,6 @@
 import express from 'express';
 import { loadCatalog, mutateCatalog, sameCatalogEntry, defaultChatName, normalizeRestoreCmd } from './config.js';
-import { hasSession, spawn as spawnTmux, kill as killTmux, probeSession } from './tmux.js';
+import { hasSession, spawn as spawnTmux, cleanExitCmdArgv, kill as killTmux, probeSession } from './tmux.js';
 import { classifyProbe } from './sessionRecovery.js';
 import { splitCmd, detectClaude, validateHost } from './ssh.js';
 import { isNativeLocal } from './winsession.js';
@@ -333,7 +333,11 @@ export function createSessionRouter({ cfg, local, resolve, preflightTmux, save, 
       // wrapped so a vanished folder is said out loud and the program only
       // starts there on y. No cwd keeps the bare-command path. respawnChat is
       // shared by /api/respawn and /api/respawn-stopped, so both get this.
-      const own = buildOwnCmdArgv(chat.cwd, splitCmd(resolved.cmd), chat.cmd);
+      // WARDEN-2319: on a local host the program itself is wrapped to record a
+      // clean exit (status 0); the prompt's "n" answer ends in a plain shell that
+      // never reaches that wrapper, so it records nothing for the chat's command.
+      const program = await cleanExitCmdArgv(spawnChat, splitCmd(resolved.cmd));
+      const own = buildOwnCmdArgv(chat.cwd, program, chat.cmd);
       if (own) spawnChat.argv = own;
     }
     try { await spawnTmux(spawnChat); }

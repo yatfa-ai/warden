@@ -103,3 +103,31 @@ export function buildOwnCmdArgv(cwd, cmdArgv, display) {
   if (!Array.isArray(cmdArgv) || cmdArgv.length === 0) return null;
   return ['sh', '-c', OWN_CMD_SCRIPT, 'warden-restore', cwd, typeof display === 'string' ? display : cmdArgv.join(' '), ...cmdArgv];
 }
+
+// WARDEN-2319 (roadmap WARDEN-2231 "Closed is not dead"): a LOCAL chat with its
+// own command (`claude`, ...) that ends with exit status 0 was closed on purpose
+// (the user typed /exit); a crash (non-zero / signal) or a dying tmux server was
+// not. tmux's session-closed hook cannot tell these apart for a cmd chat (it
+// fires on any end inside a living server), so the command's own exit status is
+// the signal: the program runs as a CHILD (never `exec`) and the wrapper appends
+// the session name to the closed-sessions marker only when `$?` is 0. A tmux
+// server dying (or kill-session) kills the wrapper before the append, so those
+// stay restorable by construction. Positional parameters: $1 the marker path,
+// $2 the session name, $3.. the command argv. Nothing is ever script text.
+export const CLEAN_EXIT_SCRIPT = [
+  'marker=$1; session=$2; shift 2',
+  '"$@"',
+  'rc=$?',
+  '[ "$rc" -eq 0 ] && printf \'%s\\n\' "$session" >> "$marker"',
+  'exit "$rc"',
+].join('\n');
+
+// Pure: null when any input is unusable (the caller then runs the command
+// unwrapped). The result is itself a runnable argv, so it composes as the
+// "program" of buildOwnCmdArgv: the WARDEN-2302 missing-folder prompt still ends
+// an answer of n in an ordinary shell that never reaches this wrapper.
+export function buildCleanExitArgv(marker, session, cmdArgv) {
+  if (typeof marker !== 'string' || !marker || typeof session !== 'string' || !session) return null;
+  if (!Array.isArray(cmdArgv) || cmdArgv.length === 0) return null;
+  return ['sh', '-c', CLEAN_EXIT_SCRIPT, 'warden-restore', marker, session, ...cmdArgv];
+}

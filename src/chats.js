@@ -703,8 +703,9 @@ async function gcDeadTemporaryEntries(host, deadEntries) {
 // the closed-sessions marker when its session ends inside a living tmux server; a
 // session lost with the server never does, so it keeps listing as stopped and
 // stays restorable. An entry is dropped only when the marker names it AND the
-// probe ANSWERED (`probeOk`) AND the session is not alive AND the entry has no
-// `cmd` — a command that crashed must stay restorable. Callers pass the entries
+// probe ANSWERED (`probeOk`) AND the session is not alive. WARDEN-2319: the marker names a chat with its own `cmd` only when that command
+// exited with status 0 (tmux.js cleanExitCmdArgv); a crashed command or a lost
+// server leaves no line, so it stays restorable. Callers pass the entries
 // of ONE local probe; returns the set of dropped session names (already gone from
 // the catalog). Best-effort: a failure never breaks the discovery that called it.
 async function dropClosedLocalShells(entries, probeOk, alive, deps) {
@@ -713,7 +714,7 @@ async function dropClosedLocalShells(entries, probeOk, alive, deps) {
   try {
     const closed = await (deps.readClosedSessions ?? readClosedSessions)();
     if (!closed.size) return dropped;
-    const dead = entries.filter((e) => !e.cmd && closed.has(e.session) && !alive.has(e.session));
+    const dead = entries.filter((e) => closed.has(e.session) && !alive.has(e.session));
     await gcDeadTemporaryEntries(LOCAL, dead);
     for (const d of dead) dropped.add(d.session);
     // Marker lines for sessions the catalog no longer holds (just dropped, or

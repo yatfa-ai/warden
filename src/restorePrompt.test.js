@@ -2,7 +2,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { buildRestorePromptArgv, RESTORE_PROMPT_SCRIPT, buildFolderNoticeArgv, FOLDER_NOTICE_SCRIPT, buildOwnCmdArgv, OWN_CMD_SCRIPT } from './restorePrompt.js';
+import { buildCleanExitArgv, CLEAN_EXIT_SCRIPT, buildRestorePromptArgv, RESTORE_PROMPT_SCRIPT, buildFolderNoticeArgv, FOLDER_NOTICE_SCRIPT, buildOwnCmdArgv, OWN_CMD_SCRIPT } from './restorePrompt.js';
 import { spawn } from './tmux.js';
 import { runLocalTmux } from './ssh.js';
 import { pollUntil } from './testWait.js';
@@ -137,11 +137,12 @@ describe('restore prompt script with no recorded folder (WARDEN-2315)', () => {
 });
 
 describe('tmux spawn() with chat.argv (WARDEN-2242)', () => {
-  const run = async (chat) => {
+  const run = async (chat, extra = {}) => {
     const seen = [];
     await spawn(chat, {}, {
       runTmux: async (_c, args) => { seen.push(args); return { ok: true }; },
       isCompanionTransportEnabled: () => false,
+      ...extra,
     });
     return seen[0];
   };
@@ -153,11 +154,62 @@ describe('tmux spawn() with chat.argv (WARDEN-2242)', () => {
     assert.equal(args[args.length - 1], NASTY);
   });
 
-  it('without chat.argv the argv is unchanged', async () => {
-    assert.deepEqual(await run({ host: '(local)', session: 's', cwd: '/w', cmd: 'bash -l' }),
+  it('without chat.argv the argv is unchanged (a remote cmd chat is never wrapped)', async () => {
+    assert.deepEqual(await run({ host: 'user@h', session: 's', cwd: '/w', cmd: 'bash -l' }),
+      ['new-session', '-d', '-s', 's', '-x', '120', '-y', '32', '-c', '/w', 'bash', '-l']);
+    // A native-Windows local chat has no sh to wrap with.
+    assert.deepEqual(await run({ host: '(local)', session: 's', cwd: '/w', cmd: 'bash -l' }, { isNativeLocal: () => true }),
       ['new-session', '-d', '-s', 's', '-x', '120', '-y', '32', '-c', '/w', 'bash', '-l']);
     assert.deepEqual(await run({ host: '(local)', session: 's', cwd: '', cmd: '' }),
       ['new-session', '-d', '-s', 's', '-x', '120', '-y', '32']);
+  });
+});
+
+describe('buildCleanExitArgv (WARDEN-2319)', () => {
+  it('is null for an empty marker or session, or an empty / non-array argv', () => {
+    for (const bad of ['', undefined, null, 42]) assert.equal(buildCleanExitArgv(bad, 's', ['x']), null, String(bad));
+    for (const bad of ['', undefined, null, 42]) assert.equal(buildCleanExitArgv('/m', bad, ['x']), null, String(bad));
+    for (const bad of [[], undefined, null, 'x']) assert.equal(buildCleanExitArgv('/m', 's', bad), null, String(bad));
+  });
+
+  it('carries marker, session and command as positional parameters, never in the script text', () => {
+    const cmd = ['sh', '-c', NASTY];
+    const argv = buildCleanExitArgv(NASTY_CWD, `s-${NASTY}`, cmd);
+    assert.deepEqual(argv.slice(0, 4), ['sh', '-c', CLEAN_EXIT_SCRIPT, 'warden-restore']);
+    assert.equal(argv[4], NASTY_CWD);
+    assert.equal(argv[5], `s-${NASTY}`);
+    assert.deepEqual(argv.slice(6), cmd);
+    assert.ok(!argv[2].includes('pwn'), 'script text is fixed');
+    assert.match(CLEAN_EXIT_SCRIPT, /^marker=\$1; session=\$2; shift 2\n"\$@"\nrc=\$\?\n/, 'the command runs as a child, not via exec');
+    assert.ok(!/\bexec\b/.test(CLEAN_EXIT_SCRIPT));
+  });
+
+  const exitWith = (code, extra = []) => {
+    const dir = fs.mkdtempSync('/tmp/warden-2319-');
+    const marker = `${dir}/closed-sessions`;
+    let rc = 0;
+    try { execFileSync('sh', buildCleanExitArgv(marker, 'sess-1', ['sh', '-c', `exit ${code}`, ...extra]).slice(1), { stdio: 'ignore' }); }
+    catch (e) { rc = e.status; }
+    const written = fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : null;
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { rc, written };
+  };
+
+  it('status 0 appends the session name and exits 0; any other status writes nothing and is passed through', () => {
+    assert.deepEqual(exitWith(0), { rc: 0, written: 'sess-1\n' });
+    assert.deepEqual(exitWith(3), { rc: 3, written: null });
+    assert.deepEqual(exitWith(127), { rc: 127, written: null });
+  });
+
+  it('a missing binary writes nothing', () => {
+    const dir = fs.mkdtempSync('/tmp/warden-2319-');
+    const marker = `${dir}/closed-sessions`;
+    let rc = 0;
+    try { execFileSync('sh', buildCleanExitArgv(marker, 's', ['/nonexistent/warden-2319-bin']).slice(1), { stdio: 'ignore' }); }
+    catch (e) { rc = e.status; }
+    assert.notEqual(rc, 0);
+    assert.equal(fs.existsSync(marker), false);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
 
@@ -198,6 +250,36 @@ describe('buildOwnCmdArgv (WARDEN-2302)', () => {
       const out = run(`/nonexistent/warden-2302-${process.pid}`, ['echo', 'ran-ok'], 'echo ran-ok', answer);
       assert.ok(/\[y\/N\] ran-ok\n$/.test(out), JSON.stringify(answer));
     }
+  });
+
+  // WARDEN-2319: the clean-exit wrapper is the PROGRAM of the own-cmd wrapper.
+  describe('composed with buildCleanExitArgv (WARDEN-2319)', () => {
+    const composed = (cwd, answer, code) => {
+      const dir = fs.mkdtempSync('/tmp/warden-2319-');
+      const marker = `${dir}/closed-sessions`;
+      const prog = buildCleanExitArgv(marker, 'c1', ['sh', '-c', `echo ran-ok; exit ${code}`]);
+      let rc = 0;
+      try { execFileSync('sh', buildOwnCmdArgv(cwd, prog, 'tool').slice(1), { encoding: 'utf8', cwd: '/', input: answer, env: { ...process.env, SHELL: '/bin/true' } }); }
+      catch (e) { rc = e.status; }
+      const written = fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : null;
+      fs.rmSync(dir, { recursive: true, force: true });
+      return { rc, written };
+    };
+    const gone = `/nonexistent/warden-2319-${process.pid}`;
+
+    it('an existing folder: exit 0 is recorded, exit 3 is not', () => {
+      assert.deepEqual(composed('/tmp', '', 0), { rc: 0, written: 'c1\n' });
+      assert.deepEqual(composed('/tmp', '', 3), { rc: 3, written: null });
+    });
+
+    it('a missing folder + n: the ordinary shell that follows records NOTHING for the chat command (even though it exits 0)', () => {
+      assert.deepEqual(composed(gone, 'n\n', 0), { rc: 0, written: null });
+    });
+
+    it('a missing folder + y runs the wrapped program: exit 0 recorded, non-zero not', () => {
+      assert.deepEqual(composed(gone, 'y\n', 0), { rc: 0, written: 'c1\n' });
+      assert.deepEqual(composed(gone, 'y\n', 2), { rc: 2, written: null });
+    });
   });
 
   it('a hostile cwd and command execute nothing', () => {
