@@ -8,6 +8,7 @@ import { loadCatalog, stampCatalogActivity, stampCatalogCwd, stampCatalogRestore
 import { ROLES, parseContainerName, buildChat, sortChats, windowActivityToMs, parseDisplayProbe, agentTarget, paneTarget } from './chatMeta.js';
 // Re-export for any external consumer; the canonical home is now ./chatMeta.js.
 export { ROLES, parseContainerName, agentTarget };
+import { armLocalClosedHook } from './tmux.js';
 import { isCompanionTransportEnabled, isCompanionExcludedHost, discover as discoverViaCompanion, capturePanes as capturePanesViaCompanion, deliverRemoteScript, hasFreshPaneDelta, readPaneDeltas } from './companion.js';
 
 const NAME_RE = /^[A-Za-z0-9_.-]+$/;
@@ -566,6 +567,7 @@ export async function discoverAll(hosts, cfg, opts = {}, deps = {}) {
         const { ok: probeOk, alive } = await (deps.localAliveSessions ?? localAliveSessions)();
         // WARDEN-2305: a shell closed on purpose leaves the list (answered probe only).
         const closedGone = await dropClosedLocalShells(entries, probeOk, alive, deps);
+        await armLiveLocalShells(entries.filter((e) => !closedGone.has(e.session)), probeOk, alive, deps);
         actives = entries.filter((e) => !closedGone.has(e.session)).map((e) => ({ e, active: probeOk ? alive.has(e.session) : false }));
       } else {
         actives = (await discoverManualFn(host, entries, cfg, { activity: opts.activity })).map((e) => ({ e, active: e.active }));
@@ -724,6 +726,38 @@ async function dropClosedLocalShells(entries, probeOk, alive, deps) {
   return dropped;
 }
 
+// WARDEN-2311: sessions whose closed-session hook this process has armed at
+// discovery. A shell that was already running when Warden updated (or whose tmux
+// server was started outside spawn) was never armed by spawn, so closing it would
+// leave a permanent "Stopped" entry. Module-level so each live shell is armed once
+// per process, not once per poll; a restart empties it and re-arming is an
+// idempotent overwrite of the same indexed hook.
+const armedClosedHooks = new Set();
+
+// On an ANSWERED local probe: forget armed sessions that are no longer alive (so a
+// respawn re-arms), then arm each live, non-temporary, no-cmd entry not yet armed.
+// A failed probe changes nothing. cmd chats are never armed — a crashing command
+// stays restorable. Best-effort: never throws.
+async function armLiveLocalShells(entries, probeOk, alive, deps) {
+  if (!probeOk) return;
+  try {
+    for (const s of [...armedClosedHooks]) if (!alive.has(s)) armedClosedHooks.delete(s);
+    const todo = entries.filter((e) => !e.container && !e.temporary && !e.cmd && alive.has(e.session) && !armedClosedHooks.has(e.session));
+    await Promise.all(todo.map(async (e) => {
+      // Mark first so a concurrent discovery pass does not arm the same session too.
+      armedClosedHooks.add(e.session);
+      const runLocal = deps.runLocalTmux ?? runLocalTmux;
+      const ok = await (deps.armLocalClosedHook ?? armLocalClosedHook)(e.session, { runTmux: (_chat, args) => runLocal(args) });
+      if (ok === false) armedClosedHooks.delete(e.session);
+    }));
+  } catch (err) {
+    console.warn('Failed to arm closed-session hooks:', err instanceof Error ? err.message : String(err));
+  }
+}
+
+// Test seam: forget what has been armed.
+export function _resetArmedClosedHooks() { armedClosedHooks.clear(); }
+
 // Disk-only catalog list — ZERO ssh. Used for the instant initial /api/chats in lazy mode.
 export async function catalogChats(cfg) {
   const pins = new Set(cfg.pins || []);
@@ -767,6 +801,7 @@ export async function discoverHost(host, cfg, deps = {}) {
     const deadTempSessions = new Set(deadTemps.map((d) => d.session));
     // WARDEN-2305: a shell closed on purpose leaves the list too (answered probe only).
     const closedGone = await dropClosedLocalShells(entries.filter((e) => !deadTempSessions.has(e.session)), probeOk, alive, deps);
+    await armLiveLocalShells(entries.filter((e) => !deadTempSessions.has(e.session) && !closedGone.has(e.session)), probeOk, alive, deps);
     const objs = entries.filter((e) => !deadTempSessions.has(e.session) && !closedGone.has(e.session)).map((e) => ({
       e, o: toCatalogChat(LOCAL, e, alive.has(e.session), null),
     })).map((x) => x.o);

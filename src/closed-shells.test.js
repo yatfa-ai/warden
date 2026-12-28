@@ -26,7 +26,7 @@ const catPath = path.join(wdir, 'chats.json');
 const markerPath = path.join(wdir, 'closed-sessions');
 
 const config = await import('./config.js');
-const { discoverHost, discoverAll } = await import('./chats.js');
+const { discoverHost, discoverAll, _resetArmedClosedHooks } = await import('./chats.js');
 const tmuxMod = await import('./tmux.js');
 
 const LOCAL = '(local)';
@@ -42,6 +42,7 @@ after(() => {
 });
 
 beforeEach(() => {
+  _resetArmedClosedHooks();
   seed([]);
   fs.rmSync(markerPath, { force: true });
 });
@@ -291,6 +292,141 @@ describe('tmux.kill disarms the hook first (argv, WARDEN-2305)', () => {
   });
 });
 
+describe('discovery arms the hook on already-running local plain shells (WARDEN-2311)', () => {
+  const mk = (alive, extra = {}) => {
+    const armed = [];
+    const aliveSet = new Set(alive);
+    const d = {
+      runLocalTmux: async () => ({ ok: true, stdout: '' }),
+      localAliveSessions: async () => ({ ok: true, alive: aliveSet }),
+      discover: async () => ({ ok: true, chats: [] }),
+      armLocalClosedHook: async (session) => { armed.push(session); return true; },
+      ...extra,
+    };
+    return { d, armed, aliveSet };
+  };
+
+  for (const [label, run] of [
+    ['discoverHost', (d) => discoverHost(LOCAL, {}, d)],
+    ['discoverAll', (d) => discoverAll([], {}, {}, d)],
+  ]) {
+    describe(label, () => {
+      it('arms a live no-cmd saved entry exactly once across two polls', async () => {
+        seed([entry('run1')]);
+        const { d, armed } = mk(['run1']);
+        await run(d);
+        await run(d);
+        assert.deepEqual(armed, ['run1']);
+      });
+
+      it('does not arm a cmd entry, a temporary entry, a dead entry or a container entry', async () => {
+        seed([
+          entry('cmd1', { cmd: 'claude' }),
+          entry('temp1', { temporary: true }),
+          entry('dead1'),
+          entry('cont1', { container: 'c' }),
+        ]);
+        const { d, armed } = mk(['cmd1', 'temp1', 'cont1']);
+        await run(d);
+        assert.deepEqual(armed, []);
+      });
+
+      it('arms nothing on a failed probe', async () => {
+        seed([entry('run1')]);
+        const { d, armed } = mk(['run1'], { localAliveSessions: async () => ({ ok: false, alive: new Set() }) });
+        await run(d);
+        assert.deepEqual(armed, []);
+      });
+
+      it('re-arms a session after an answered probe saw it dead (respawn)', async () => {
+        seed([entry('run1')]);
+        const { d, armed, aliveSet } = mk(['run1']);
+        await run(d);
+        aliveSet.delete('run1');
+        await run(d);
+        aliveSet.add('run1');
+        await run(d);
+        assert.deepEqual(armed, ['run1', 'run1']);
+      });
+
+      it('a failed probe does not forget an armed session', async () => {
+        seed([entry('run1')]);
+        const { d, armed } = mk(['run1']);
+        await run(d);
+        await run({ ...d, localAliveSessions: async () => ({ ok: false, alive: new Set() }) });
+        await run(d);
+        assert.deepEqual(armed, ['run1']);
+      });
+
+      it('retries on a later poll when arming failed', async () => {
+        seed([entry('run1')]);
+        const results = [false, true];
+        const calls = [];
+        const { d } = mk(['run1'], { armLocalClosedHook: async (s) => { calls.push(s); return results.shift(); } });
+        await run(d);
+        await run(d);
+        await run(d);
+        assert.deepEqual(calls, ['run1', 'run1']);
+      });
+
+      it('a throwing helper never breaks discovery', async () => {
+        seed([entry('run1')]);
+        const { d } = mk(['run1'], { armLocalClosedHook: async () => { throw new Error('boom'); } });
+        const res = await run(d);
+        assert.ok(res);
+      });
+
+      it('does not touch a marker line for a live session (no marker clear)', async () => {
+        seed([entry('run1')]);
+        mark('run1');
+        const { d } = mk(['run1']);
+        await run(d);
+        assert.equal(readMarker(), 'run1\n');
+      });
+
+      it('does not arm a shell it just dropped as closed', async () => {
+        seed([entry('closed1')]);
+        mark('closed1');
+        const { d, armed } = mk([]);
+        await run(d);
+        assert.deepEqual(armed, []);
+      });
+    });
+  }
+});
+
+describe('tmux.armLocalClosedHook (argv, WARDEN-2311)', () => {
+  const rec = (impl) => {
+    const calls = [];
+    return { calls, runTmux: async (chat, args) => { calls.push({ chat, args }); return impl ? impl(args) : { ok: true, code: 0, stdout: '', stderr: '' }; } };
+  };
+  const base = { isNativeLocal: () => false };
+
+  it('issues the same set-hook argv spawn does, for a local chat, and nothing else (no marker clear)', async () => {
+    mark('keep-me', 'sh-a');
+    const { calls, runTmux } = rec();
+    assert.equal(await tmuxMod.armLocalClosedHook('sh-a', { ...base, runTmux }), true);
+    assert.deepEqual(calls.map((c) => c.args), [tmuxMod.buildClosedHookArgs('sh-a', markerPath)]);
+    assert.equal(calls[0].chat.host, LOCAL);
+    assert.equal(readMarker(), 'keep-me\nsh-a\n');
+  });
+
+  it('an unsafe name, native Windows or an unsafe marker path arms nothing and does not fail', async () => {
+    for (const [session, extra] of [['a.b', {}], ['a b', {}], ['w1', { isNativeLocal: () => true }], ['q1', { closedSessionsPath: "/tmp/it's/closed" }]]) {
+      const { calls, runTmux } = rec();
+      assert.equal(await tmuxMod.armLocalClosedHook(session, { ...base, ...extra, runTmux }), true, session);
+      assert.equal(calls.length, 0, session);
+    }
+  });
+
+  it('a failing set-hook (result or throw) never throws and reports false', async () => {
+    const failing = rec(() => ({ ok: false, code: 1, stdout: '', stderr: 'nope' }));
+    assert.equal(await tmuxMod.armLocalClosedHook('f1', { ...base, runTmux: failing.runTmux }), false);
+    const throwing = rec(() => { throw new Error('boom'); });
+    assert.equal(await tmuxMod.armLocalClosedHook('f2', { ...base, runTmux: throwing.runTmux }), false);
+  });
+});
+
 let hasTmux = true;
 try { if (spawnSync('tmux', ['-V']).status !== 0) hasTmux = false; } catch { hasTmux = false; }
 
@@ -343,10 +479,58 @@ try { if (spawnSync('tmux', ['-V']).status !== 0) hasTmux = false; } catch { has
     assert.deepEqual(marker(), []);
   });
 
+  // WARDEN-2311: a shell NOT created via spawn (it predates the update) is armed by discovery.
+  const discoverDeps = () => ({
+    runLocalTmux: async (args) => runTmux(null, args),
+    localAliveSessions: async () => {
+      const r = tmux('list-sessions', '-F', '#{session_name}');
+      return { ok: r.status === 0, alive: new Set((r.stdout || '').split('\n').filter(Boolean)) };
+    },
+    discover: async () => ({ ok: true, chats: [] }),
+    // The default runner is the real local tmux; point it at the private socket.
+    armLocalClosedHook: (session) => tmuxMod.armLocalClosedHook(session, { runTmux, isNativeLocal: () => false }),
+  });
+
+  it('discovery arms a shell not created via spawn: `exit` then drops its entry; a still-running one stays', async () => {
+    _resetArmedClosedHooks();
+    fs.rmSync(markerPath, { force: true });
+    tmux('new-session', '-d', '-s', 'rt-pre-exit');
+    tmux('new-session', '-d', '-s', 'rt-pre-live');
+    seed([entry('rt-pre-exit'), entry('rt-pre-live')]);
+    assert.doesNotMatch(tmux('show-hooks', '-g').stdout, /rt-pre-exit/);
+
+    await discoverHost(LOCAL, {}, discoverDeps());
+    assert.match(tmux('show-hooks', '-g').stdout, /hook_session_name\},rt-pre-exit\}/);
+
+    tmux('send-keys', '-t', 'rt-pre-exit', 'exit', 'Enter');
+    await pollUntil(() => marker().includes('rt-pre-exit'), { what: 'the marker names the exited shell', timeout: 8000, interval: 50 });
+    const { chats } = await discoverHost(LOCAL, {}, discoverDeps());
+    assert.deepEqual(chats.map((c) => [c.session, c.active]), [['rt-pre-live', true]]);
+    assert.deepEqual(readCatalog().map((e) => e.session), ['rt-pre-live']);
+    tmux('kill-session', '-t', 'rt-pre-live');
+  });
+
+  it('discoverAll arms an unarmed shell too, and kill-session of it drops the entry', async () => {
+    _resetArmedClosedHooks();
+    fs.rmSync(markerPath, { force: true });
+    tmux('new-session', '-d', '-s', 'rt-pre-all');
+    seed([entry('rt-pre-all')]);
+    await discoverAll([], {}, {}, discoverDeps());
+    tmux('kill-session', '-t', 'rt-pre-all');
+    await pollUntil(() => marker().includes('rt-pre-all'), { what: 'the marker names the killed shell', timeout: 8000, interval: 50 });
+    const { chats } = await discoverAll([], {}, {}, discoverDeps());
+    assert.deepEqual(chats, []);
+    assert.deepEqual(readCatalog(), []);
+  });
+
   it('a session lost with its tmux server (process killed) leaves nothing, and its saved entry stays restorable', async () => {
     fs.rmSync(markerPath, { force: true });
     seed([entry('rt-lost')]);
-    await tmuxMod.spawn(chat('rt-lost'), {}, deps);
+    // Armed by DISCOVERY (not spawn): the arm path must stay silent on server loss too.
+    tmux('new-session', '-d', '-s', 'rt-lost');
+    _resetArmedClosedHooks();
+    await discoverHost(LOCAL, {}, discoverDeps());
+    assert.match(tmux('show-hooks', '-g').stdout, /hook_session_name\},rt-lost\}/);
     // Server loss as a reboot or crash delivers it: the process dies without running
     // any hook. (A polite `tmux kill-server` races its own teardown and can still
     // deliver session-closed for sessions it is destroying, so it is not the

@@ -396,6 +396,36 @@ async function armClosedHook(chat, s, run, deps) {
   }
 }
 
+// WARDEN-2311: arm the closed-session hook for an ALREADY-RUNNING local plain
+// shell (one Warden did not just spawn: it predates the update, or its tmux
+// server was started outside spawn). Same guards and the same indexed global
+// hook as armClosedHook, but it does NOT clear the session's marker line — that
+// belongs to a fresh spawn; here a line naming the session is a real earlier
+// close that discovery has yet to act on. Setting the same index again is an
+// idempotent overwrite, so re-arming is always safe. Best-effort: never throws.
+// Returns false only when the arming attempt FAILED (worth retrying on a later
+// poll); true when armed or when there is nothing to arm for this session.
+export async function armLocalClosedHook(session, deps = {}) {
+  try {
+    if (!SAFE_SESSION_RE.test(session)) return true;
+    if ((deps.isNativeLocal ?? isNativeLocal)()) return true;
+    const cfgMod = await import('./config.js');
+    const marker = deps.closedSessionsPath ?? cfgMod.closedSessionsPath;
+    if (!SAFE_MARKER_RE.test(marker)) return true;
+    await fsp.mkdir(path.dirname(marker), { recursive: true });
+    const run = deps.runTmux ?? runTmux;
+    const r = await run({ host: '(local)', session }, buildClosedHookArgs(session, marker));
+    if (!r.ok) {
+      console.warn(`Failed to arm closed-session hook for ${session}: ${(r.stderr || '').trim() || `exit ${r.code}`}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn(`Failed to arm closed-session hook for ${session}:`, err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
+
 export async function spawn(chat, _cfg, deps = {}) {
   const s = sess(chat, _cfg);
   const cwd = chat.host === '(local)' ? toMsysPath(chat.cwd || '') : (chat.cwd || '');

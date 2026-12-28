@@ -1049,10 +1049,13 @@ describe('WARDEN-1412 companion-totality sweep', () => {
         // `chat.host !== '(local)' && isCompanionTransportEnabled() &&
         // !isCompanionExcludedHost(chat.host)` gate, so a raw reach here is a
         // routed op's OFF leg (or its LOCAL arm), never an unguarded path.
-        runTmux: 8,                // read :63, sendViaRunTmux :110 (send's raw
+        runTmux: 9,                // read :63, sendViaRunTmux :110 (send's raw
                                    // OFF/LOCAL arm),
                                    // sendKey :190, hasSession :240, probeSession :263,
-                                   // resize :312, spawn :361, kill :385
+                                   // resize :312, spawn :361, kill :385,
+                                   // armLocalClosedHook (WARDEN-2311): a LOCAL-only
+                                   // default runner, hard-wired to host '(local)' —
+                                   // no remote host can reach it
         attachTmux: 1,             // :434 attach's OFF/LOCAL else-branch
         attachInteractiveTmux: 1,  // :563 attachInteractive's OFF/LOCAL else-branch
       },
