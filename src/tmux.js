@@ -346,6 +346,29 @@ export async function resize(chat, cfg, _cols, _rows, deps = {}) {
 // sessions (cmd chats — they record a clean exit instead, WARDEN-2319 — and sessions warden did not spawn) write nothing, and the hook
 // removes itself after it fires. A user's own `session-closed` hook (index 0) is
 // never replaced.
+//
+// The LAST session on a tmux server (WARDEN-2323): the hook does not fire for it
+// by default — tmux shuts the server down (`exit-empty` defaults on) before the
+// hook is delivered, so no marker line is written and the closed shell would come
+// back as "Stopped". Both arming points therefore also set the server option
+// `exit-empty off` (ensureServerStaysAlive), keeping the server up with no
+// sessions so the hook fires for the last one too. Measured on tmux 3.5a with
+// private sockets and the exact hook string buildClosedHookArgs emits:
+//
+//   setup                                                       marker line?
+//   two sessions, one exits (control)                           yes
+//   only session, `exit`                                        NO (server gone)
+//   only session, hook run via `run-shell` instead of `-b`      no
+//   only session, `kill-session`                                no
+//   only session, a `pane-exited` hook                          no
+//   only session, `exit-empty off` first, then `exit`           YES (server stays up, empty)
+//   `exit-empty off`, then `kill-server` / SIGTERM to the server  no (stays restorable)
+//
+// So the hook still tells a deliberate close from a lost server (reboot, killed
+// server). An empty lingering server answers `list-sessions` with an empty
+// success, which discovery reads as an answered probe (not "no server running").
+// Accepted side effect: an empty tmux server process lingers after the last shell
+// closes.
 const SAFE_SESSION_RE = /^[A-Za-z0-9_-]+$/;
 // The marker path rides inside tmux's own quoting (single quotes inside double
 // quotes inside a hook string); refuse to arm for a path that could break out.
@@ -367,6 +390,32 @@ export function buildClosedHookArgs(session, marker) {
   const idx = closedHookIndex(session);
   const hook = `if-shell -F "#{==:#{hook_session_name},${session}}" "run-shell -b \\"printf '%s\\\\n' ${session} >> '${marker}'\\"; set-hook -gu session-closed[${idx}]"`;
   return ['set-hook', '-g', `session-closed[${idx}]`, hook];
+}
+
+// WARDEN-2323: keep the tmux server alive after its last session ends, so the
+// session-closed hook fires for that last session (see the block comment above).
+// A user's own choice is respected: the option is read first and only flipped
+// when it is currently `on` (tmux's default); `off` or any other value is left
+// alone. Returns false only when reading or setting FAILED (worth a retry on a
+// later poll); never throws. `run` is the same runner the hook is armed through.
+async function ensureServerStaysAlive(chat, run) {
+  try {
+    const cur = await run(chat, ['show-options', '-sv', 'exit-empty']);
+    if (!cur.ok) {
+      console.warn(`Failed to read tmux exit-empty: ${(cur.stderr || '').trim() || `exit ${cur.code}`}`);
+      return false;
+    }
+    if (String(cur.stdout || '').trim() !== 'on') return true;
+    const r = await run(chat, ['set-option', '-s', 'exit-empty', 'off']);
+    if (!r.ok) {
+      console.warn(`Failed to set tmux exit-empty off: ${(r.stderr || '').trim() || `exit ${r.code}`}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('Failed to keep the tmux server alive (exit-empty):', err instanceof Error ? err.message : String(err));
+    return false;
+  }
 }
 
 // Forget any earlier close of this session name, so a restored/respawned chat
@@ -425,6 +474,7 @@ async function armClosedHook(chat, s, run, deps) {
   if (!SAFE_MARKER_RE.test(marker)) return;
   try {
     await fsp.mkdir(path.dirname(marker), { recursive: true });
+    await ensureServerStaysAlive(chat, run);
     const r = await run(chat, buildClosedHookArgs(s, marker));
     if (!r.ok) console.warn(`Failed to arm closed-session hook for ${s}: ${(r.stderr || '').trim() || `exit ${r.code}`}`);
   } catch (err) {
@@ -450,12 +500,15 @@ export async function armLocalClosedHook(session, deps = {}) {
     if (!SAFE_MARKER_RE.test(marker)) return true;
     await fsp.mkdir(path.dirname(marker), { recursive: true });
     const run = deps.runTmux ?? runTmux;
-    const r = await run({ host: '(local)', session }, buildClosedHookArgs(session, marker));
+    const chat = { host: '(local)', session };
+    const kept = await ensureServerStaysAlive(chat, run);
+    const r = await run(chat, buildClosedHookArgs(session, marker));
     if (!r.ok) {
       console.warn(`Failed to arm closed-session hook for ${session}: ${(r.stderr || '').trim() || `exit ${r.code}`}`);
       return false;
     }
-    return true;
+    // A failed exit-empty read/set is retried on a later poll like a failed hook.
+    return kept;
   } catch (err) {
     console.warn(`Failed to arm closed-session hook for ${session}:`, err instanceof Error ? err.message : String(err));
     return false;
