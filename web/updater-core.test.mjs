@@ -345,3 +345,36 @@ test('updater state is main-process memory only — it persists nothing', () => 
   const src = readFileSync(new URL('../electron/updater.cjs', import.meta.url), 'utf8').replace(/\/\/.*$/gm, '');
   assert.ok(!/require\('fs'\)|require\('node:fs'\)|writeFile/.test(src));
 });
+
+// ------------------------------------------------ WARDEN-2325 additions
+test('the AppImage rename event is listened for (logged, never fatal)', async () => {
+  const logs = [];
+  const { u, au } = mk({ log: (...a) => logs.push(a.join(' ')) });
+  await u.checkNow();
+  assert.ok(au.listenerCount('appimage-filename-updated') > 0);
+  au.emit('appimage-filename-updated', '/d/yatfa-warden-0.1.131.AppImage');
+  assert.ok(logs.some((l) => /file name changed.*0\.1\.131/.test(l)));
+});
+
+test('suspendInstall (the AppImage was removed) stops quit-time apply, restart and checks', async () => {
+  const { u, au, timers } = mk();
+  au.behavior = 'newer';
+  u.start();
+  await u.checkNow();
+  assert.equal(au.autoInstallOnAppQuit, true);
+  u.suspendInstall();
+  assert.equal(au.autoInstallOnAppQuit, false);
+  assert.equal(u.installNow(), false);
+  const before = au.checks;
+  await u.checkNow();
+  assert.equal(au.checks, before, 'no further checks');
+  assert.equal(timers.cleared, 2);
+});
+
+test('suspendInstall before the updater was ever loaded keeps quit-time apply off when it later loads', async () => {
+  const { u, au, loads } = mk();
+  u.suspendInstall();
+  assert.equal(loads(), 0);
+  assert.equal((await u.checkNow()).status, 'idle');
+  assert.equal(au.autoInstallOnAppQuit, undefined);
+});

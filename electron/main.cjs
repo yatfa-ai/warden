@@ -102,6 +102,10 @@ const { createSuspendClock } = require('./suspend-clock.cjs');
 // only, packaged only) so dev runs and the macOS manual path never load it.
 const updaterCore = require('./updater-core.cjs');
 const { createUpdater } = require('./updater.cjs');
+// Linux AppImage self-install + startup update-apply (WARDEN-2325). Electron-free
+// logic in linux-install-core.cjs / linux-install.cjs; this file wires dialogs.
+const linuxInstallCore = require('./linux-install-core.cjs');
+const { createLinuxInstaller } = require('./linux-install.cjs');
 
 // --- Single-instance lock (WARDEN-1346) ----------------------------------------
 // Warden is a SINGLE-INSTANCE app: every instance shares one backend port
@@ -852,12 +856,12 @@ async function manualUpdateCheck() {
     if (!updater) {
       await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
         type: 'info', title: 'Check for Updates', buttons: ['OK'], noLink: true,
-        ...updaterCore.describeManualResult({ status: 'disabled', currentVersion: app.getVersion() }),
+        ...updaterCore.describeManualResult({ status: 'disabled', currentVersion: app.getVersion() }, { platform: process.platform }),
       });
       return;
     }
     const state = await updater.checkNow();
-    const r = updaterCore.describeManualResult(state);
+    const r = updaterCore.describeManualResult(state, { platform: process.platform });
     const buttons = r.action ? [r.actionLabel, 'Later'] : ['OK'];
     const res = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
       type: 'info', title: 'Check for Updates', message: r.message, detail: r.detail,
@@ -886,6 +890,119 @@ ipcMain.handle('update:check', async () => (updater ? updater.checkNow() : null)
 ipcMain.handle('update:install', () => (updater ? updater.installNow() : false));
 ipcMain.handle('update:open-download', () => openUpdateDownload());
 
+
+// --- Linux AppImage install + startup update (WARDEN-2325) ----------------------
+// Inert off Linux / outside an AppImage run (createLinuxInstaller().active is
+// false). On the first launch from a downloaded AppImage the user is asked once
+// whether to add Warden to the application list; a downloaded update that no
+// clean quit ever applied is applied at the next start. All of it is
+// failure-safe: any error opens the current version normally.
+let linuxInstaller = null;
+
+function getLinuxInstaller() {
+  if (linuxInstaller) return linuxInstaller;
+  const parent = () => (win && !win.isDestroyed() ? win : undefined);
+  const notify = ({ message, detail }) => dialog.showMessageBox(parent(), {
+    type: 'info', title: 'Yatfa Warden', message, detail, buttons: ['OK'], noLink: true,
+  });
+  let cacheDirName = null;
+  try { cacheDirName = linuxInstallCore.parseUpdaterCacheDirName(fs.readFileSync(path.join(process.resourcesPath, 'app-update.yml'), 'utf8')); } catch { /* dev/unpackaged */ }
+  linuxInstaller = createLinuxInstaller({
+    platform: process.platform,
+    env: process.env,
+    isPackaged: app.isPackaged,
+    home: os.homedir(),
+    stateFile: path.join(app.getPath('userData'), 'linux-install.json'),
+    iconSource: path.join(__dirname, 'linux-icon-512.png'),
+    appVersion: app.getVersion(),
+    cacheRoot: linuxInstallCore.updaterCacheRoot({ home: os.homedir(), env: process.env, cacheDirName }),
+    log: (...a) => console.warn('[warden:linux-install]', ...a),
+    ui: {
+      notify,
+      askInstall: async () => {
+        const r = await dialog.showMessageBox(parent(), {
+          type: 'question', title: 'Yatfa Warden', noLink: true,
+          message: 'Add Yatfa Warden to your application list?',
+          detail: 'Install copies this file to ~/Applications/yatfa-warden.AppImage, adds an entry and icon to your application list, and keeps Warden updated from there.\n\n'
+            + 'Just run changes nothing on disk, and you will not be asked again. You can install later from Help ▸ Add to Application List….',
+          buttons: ['Install', 'Just run'], defaultId: 0, cancelId: 1,
+        });
+        return r && r.response === 0 ? 'install' : 'just-run';
+      },
+      offerUpdate: async ({ installedVersion, runningVersion }) => {
+        const r = await dialog.showMessageBox(parent(), {
+          type: 'question', title: 'Yatfa Warden', noLink: true,
+          message: `Update the installed Yatfa Warden to ${runningVersion}?`,
+          detail: `The installed copy is ${installedVersion}; the file you opened is ${runningVersion}.`,
+          buttons: ['Update and open', `Open installed ${installedVersion}`], defaultId: 0, cancelId: 1,
+        });
+        return r && r.response === 0 ? 'update' : 'open-installed';
+      },
+    },
+    relaunch: (execPath) => {
+      // The child must start as a fresh AppImage, not inherit this mount's identity.
+      delete process.env.APPIMAGE;
+      delete process.env.APPDIR;
+      app.relaunch({ execPath, args: [] });
+      // Before the backend exists there is nothing to tear down; afterwards a
+      // normal quit runs before-quit's cleanup.
+      if (serverProcess) app.quit(); else app.exit(0);
+    },
+    refreshCaches: (p) => {
+      const { execFile } = require('child_process');
+      const quiet = () => {};
+      execFile('update-desktop-database', [p.desktopDir], { timeout: 5000 }, quiet);
+      execFile('gtk-update-icon-cache', ['-f', '-t', path.join(p.iconDir, '..', '..', '..')], { timeout: 5000 }, quiet);
+    },
+  });
+  return linuxInstaller;
+}
+
+// Resolves true when this process is handing over to another copy and must not boot.
+async function runLinuxStartup() {
+  try { return await getLinuxInstaller().startup(); } catch (e) {
+    console.warn('[warden:linux-install] startup failed', e);
+    return false;
+  }
+}
+
+function linuxInstallMenuState() {
+  try { return getLinuxInstaller().availability(); } catch { return { canInstall: false, canRemove: false }; }
+}
+
+async function installToSystemFromMenu() {
+  try {
+    const { handedOver } = await getLinuxInstaller().installNow();
+    if (!handedOver) installApplicationMenu();
+  } catch (e) {
+    console.warn('[warden:linux-install] install failed', e);
+  }
+}
+
+async function removeFromSystemFromMenu() {
+  try {
+    const inst = getLinuxInstaller();
+    const parent = win && !win.isDestroyed() ? win : undefined;
+    const ask = await dialog.showMessageBox(parent, {
+      type: 'question', title: 'Yatfa Warden', noLink: true,
+      message: 'Remove Yatfa Warden from this system?',
+      detail: 'This deletes the copy in ~/Applications and the application-list entry and icon that Warden created. Anything you edited or created yourself is left alone, and your Warden settings and data are kept.',
+      buttons: ['Remove', 'Cancel'], defaultId: 1, cancelId: 1,
+    });
+    if (!ask || ask.response !== 0) return;
+    const out = await inst.removeNow();
+    if (out.removedRunningCopy && updater) updater.suspendInstall();
+    const lines = [];
+    if (out.removed.length) lines.push(`Removed:\n${out.removed.join('\n')}`);
+    if (out.kept.length) lines.push(`Left in place:\n${out.kept.map((k) => `${k.file} (${k.why})`).join('\n')}`);
+    if (out.removedRunningCopy) lines.push('Warden keeps running until you quit it, and will not update itself any more.');
+    await dialog.showMessageBox(parent, { type: 'info', title: 'Yatfa Warden', message: 'Yatfa Warden was removed from this system', detail: lines.join('\n\n') || 'Nothing was installed.', buttons: ['OK'], noLink: true });
+    installApplicationMenu();
+  } catch (e) {
+    console.warn('[warden:linux-install] removal failed', e);
+  }
+}
+
 // Install the application menu. Called from app.whenReady() (and re-run when the
 // update state changes the menu label), replacing the
 // stock template for every window in the app.
@@ -907,7 +1024,11 @@ function installApplicationMenu() {
           platform: process.platform,
           appName: 'Yatfa Warden',
           updateLabel: updaterCore.menuLabelFor(updater ? updater.getState() : null),
+          linuxInstall: linuxInstallMenuState(),
           handlers: {
+            // WARDEN-2325: Help ▸ Add to Application List… / Remove … (Linux AppImage only).
+            installToSystem: () => { void installToSystemFromMenu(); },
+            removeFromSystem: () => { void removeFromSystemFromMenu(); },
             // WARDEN-1333: the template wraps every window-targeting action
             // below with this restore-first guard (Open Data Folder is the one
             // deliberate exemption — its destination is the OS file manager,
@@ -1756,6 +1877,14 @@ app.whenReady().then(async () => {
   // stock template's "About Electron" / electronjs.org / New Window items, and so
   // a menu failure surfaces before anything depends on it. installApplicationMenu
   // swallows its own errors, so this can never block boot.
+  installApplicationMenu();
+
+  // WARDEN-2325 — Linux AppImage only: ask once whether to install, open the
+  // installed copy, and apply an update a clean quit never applied. Runs before
+  // the backend fork and the window, so handing over to another copy leaves
+  // nothing to tear down. A no-op everywhere else.
+  if (await runLinuxStartup()) return;
+  // The startup step may have changed what the Help menu offers.
   installApplicationMenu();
 
   // WARDEN-1887 — packaged-only background update checks (startup delay +

@@ -182,19 +182,33 @@ function feedNameFor(platform) {
 }
 
 /**
+ * When a downloaded update is applied without the user clicking Restart —
+ * the sentence the dialogs quote, so it must match what each platform does.
+ *  - Linux AppImage: on a clean quit (electron-updater), AND at the next start
+ *    (linux-install.cjs applies a still-pending download before any window —
+ *    a sleep, power loss or kill never reaches a clean quit).
+ *  - Windows (NSIS): when the app quits. Nothing applies it at start.
+ */
+function appliedWhen(platform) {
+  if (platform === 'linux') return 'when you quit Yatfa Warden, or at its next start if it was not closed cleanly';
+  return 'when you quit Yatfa Warden';
+}
+
+/**
  * What a MANUAL "Check for Updates…" tells the user, as a plain description the
  * main process renders in a native dialog. `action` names the primary button's
  * effect ('install' | 'download' | null); there is always a plain dismiss.
  */
-function describeManualResult(state) {
+function describeManualResult(state, { platform } = {}) {
   const cur = state.currentVersion || 'unknown';
+  const applies = appliedWhen(platform);
   switch (state.status) {
     case 'disabled':
       return { message: 'Updates are unavailable', detail: 'Automatic updates only run in the installed app, not in a development run.', action: null };
     case 'ready':
-      return { message: `Version ${state.version} is ready to install`, detail: 'It has been downloaded. Restart Yatfa Warden to apply it, or keep working — it will be applied the next time the app starts.', action: 'install', actionLabel: 'Restart Now' };
+      return { message: `Version ${state.version} is ready to install`, detail: `It has been downloaded. Restart Yatfa Warden to apply it, or keep working — it will be applied ${applies}.`, action: 'install', actionLabel: 'Restart Now' };
     case 'downloading':
-      return { message: `Downloading version ${state.version}…`, detail: `${state.percent ?? 0}% downloaded. You can keep working; it will be applied the next time the app starts.`, action: null };
+      return { message: `Downloading version ${state.version}…`, detail: `${state.percent ?? 0}% downloaded. You can keep working; once downloaded, it will be applied ${applies}.`, action: null };
     case 'available':
       return { message: `Version ${state.version} is available`, detail: `You are running ${cur}. This installation can't update itself silently, so download the new version and install it over this one.`, action: 'download', actionLabel: 'Download' };
     case 'up-to-date':
@@ -217,6 +231,7 @@ module.exports = {
   feedNameFor,
   describeManualResult,
   menuLabelFor,
+  appliedWhen,
   parseVersion,
   compareVersions,
   isNewerVersion,
