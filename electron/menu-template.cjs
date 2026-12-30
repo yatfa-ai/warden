@@ -47,6 +47,8 @@
  *                          macOS uses role:'zoom', which AppKit handles natively)
  *   - checkForUpdates()    manual update check / apply (WARDEN-1887); reports honestly,
  *                          including "you're up to date"
+ *   - installToSystem()    Linux AppImage: add Warden to the application list (WARDEN-2325)
+ *   - removeFromSystem()   Linux AppImage: remove what that install created (WARDEN-2325)
  *   - selectAll()          push 'menu:select-all' to the renderer (Edit ▸ Select All —
  *                          see the Edit-submenu comment for why it is not a role)
  * @returns {Array<object>} a Menu.buildFromTemplate-compatible template
@@ -100,6 +102,9 @@ function buildMenuTemplate({
   // "Restart to Apply Update (x.y.z)…" while a downloaded update is pending —
   // main rebuilds the menu when that state changes (updater-core menuLabelFor).
   updateLabel = 'Check for Updates…',
+  // Linux AppImage self-install (WARDEN-2325): which of the two Help items exist.
+  // Both false everywhere else, so no other platform sees them.
+  linuxInstall = {},
 } = {}) {
   const isMac = platform === 'darwin';
   const noop = () => {};
@@ -128,6 +133,8 @@ function buildMenuTemplate({
   const toggleMaximize = reach('toggleMaximize', handlers.toggleMaximize);
   const selectAll = reach('selectAll', handlers.selectAll);
   const checkForUpdates = reach('checkForUpdates', handlers.checkForUpdates);
+  const installToSystem = reach('installToSystem', handlers.installToSystem);
+  const removeFromSystem = reach('removeFromSystem', handlers.removeFromSystem);
 
   // The Settings item. On macOS the platform convention puts Preferences in the
   // APP menu (Cmd+,); on Windows/Linux it belongs in File (Ctrl+,). Same handler,
@@ -144,6 +151,19 @@ function buildMenuTemplate({
   // home next to About" for Windows/Linux (About is the last Help item there)
   // and the conventional spot on macOS (whose About is in the app menu).
   const updateItem = { label: updateLabel, click: () => checkForUpdates() };
+
+  // Only ever present on Linux (an AppImage run); a flag without its handler is
+  // never rendered, so an unwired item cannot exist.
+  const installItems = [];
+  if (!isMac && platform === 'linux') {
+    if (linuxInstall.canInstall && handlers.installToSystem) {
+      installItems.push({ label: 'Add to Application List…', click: () => installToSystem() });
+    }
+    if (linuxInstall.canRemove && handlers.removeFromSystem) {
+      installItems.push({ label: 'Remove Yatfa Warden from This System…', click: () => removeFromSystem() });
+    }
+  }
+  const installSection = installItems.length ? [...installItems, { type: 'separator' }] : [];
 
   const diagnosticsItems = [
     { label: 'Stall Diagnostics…', click: () => showStallDiagnostics() },
@@ -294,7 +314,7 @@ function buildMenuTemplate({
     role: 'help',
     submenu: isMac
       ? [updateItem, { type: 'separator' }, ...diagnosticsItems]
-      : [updateItem, { type: 'separator' }, ...diagnosticsItems, { type: 'separator' }, { label: `About ${appName}`, click: () => showAbout() }],
+      : [updateItem, { type: 'separator' }, ...installSection, ...diagnosticsItems, { type: 'separator' }, { label: `About ${appName}`, click: () => showAbout() }],
   });
 
   return template;

@@ -8,7 +8,9 @@
 // TWO PATHS, one state machine (updater-core.cjs):
 //  - SILENT (Windows NSIS, Linux AppImage): electron-updater checks the GitHub
 //    release feed, downloads in the background (blockmap-differential), and
-//    installs when the app next quits/starts (autoInstallOnAppQuit). Nothing is
+//    installs when the app next quits (autoInstallOnAppQuit). On a Linux AppImage
+//    a download that was never applied — no clean quit happened — is applied at
+//    the next START instead (linux-install.cjs, before any window). Nothing is
 //    ever installed under a running session — the only mid-session apply is the
 //    user's explicit "Restart" click.
 //  - MANUAL (unsigned macOS, non-AppImage Linux): electron-updater is NEVER
@@ -43,6 +45,7 @@ function createUpdater({
   let startupTimer = null;
   let intervalTimer = null;
   let wired = false;
+  let installSuspended = false;
 
   function dispatch(event) {
     const next = core.reduceUpdateState(state, event);
@@ -55,7 +58,7 @@ function createUpdater({
     if (wired) return;
     wired = true;
     au.autoDownload = true;
-    au.autoInstallOnAppQuit = true;   // "applies on the next app start"
+    au.autoInstallOnAppQuit = !installSuspended;   // applied on quit; linux-install.cjs covers "no clean quit"
     au.allowPrerelease = false;
     au.allowDowngrade = false;
     au.logger = {
@@ -69,6 +72,11 @@ function createUpdater({
     au.on('update-not-available', () => dispatch({ type: 'not-available', at: now() }));
     au.on('download-progress', (p) => dispatch({ type: 'progress', percent: p && p.percent }));
     au.on('update-downloaded', (info) => dispatch({ type: 'downloaded', version: info && info.version }));
+    // Fired when doInstall wrote the update under a NEW file name (an AppImage
+    // whose name carries a version, e.g. one still sitting in ~/Downloads). The
+    // installed copy has no version in its name so it never fires there; it is
+    // logged so a renamed file is visible rather than silent.
+    au.on('appimage-filename-updated', (file) => log('AppImage file name changed by the update', file));
     au.on('error', (err) => dispatch({ type: 'error', message: err && err.message, at: now() }));
   }
 
@@ -97,7 +105,7 @@ function createUpdater({
   // Never rejects: a failed check/download is logged, recorded as a quiet
   // 'error' state, and retried on the normal schedule.
   function checkNow() {
-    if (!enabled) return Promise.resolve(state);
+    if (!enabled || installSuspended) return Promise.resolve(state);
     if (inFlight) return inFlight;
     inFlight = (async () => {
       try {
@@ -130,7 +138,7 @@ function createUpdater({
   // The ONLY mid-session apply, reached by an explicit user click on a
   // downloaded update. Returns false when nothing is ready to install.
   function installNow() {
-    if (!enabled || !silent || state.status !== 'ready') return false;
+    if (!enabled || !silent || installSuspended || state.status !== 'ready') return false;
     try {
       getAutoUpdater().quitAndInstall(false, true);
       return true;
@@ -140,7 +148,16 @@ function createUpdater({
     }
   }
 
-  return { start, stop, checkNow, installNow, getState: () => state, enabled, silent };
+  // Called when the AppImage this process runs from has been deleted (Remove
+  // from System): a quit-time install would unlink a file that is gone. Stops
+  // the checks and the quit-time apply; a no-op when nothing was wired yet.
+  function suspendInstall() {
+    installSuspended = true;
+    stop();
+    if (wired) { try { getAutoUpdater().autoInstallOnAppQuit = false; } catch (e) { log('suspendInstall failed', e && e.message ? e.message : e); } }
+  }
+
+  return { start, stop, checkNow, installNow, suspendInstall, getState: () => state, enabled, silent };
 }
 
 module.exports = { createUpdater, STARTUP_DELAY_MS, CHECK_INTERVAL_MS, FETCH_TIMEOUT_MS };

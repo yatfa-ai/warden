@@ -59,6 +59,22 @@ Warden opens as a terminal and nothing else. Features outside that core — for 
 
 Each agent runs in a **tmux session** (inside a Docker container for yatfa, or directly on a host). Yatfa Warden attaches to those sessions over SSH and streams them to your browser as live terminals.
 
+## Installing on Linux (AppImage)
+
+Download `yatfa-warden-<version>.AppImage` from the [releases page](https://github.com/yatfa-ai/warden/releases), allow it to run (`chmod +x`, or the file manager's *Allow executing file as program*) and open it. Like any AppImage it needs `libfuse2` and, like the rest of Warden, `tmux`.
+
+The first time you open it from a download, Warden asks whether to add itself to your application list:
+
+- **Install** copies the file to `~/Applications/yatfa-warden.AppImage` (no version in the name, so updates overwrite it in place), adds `yatfa-warden.desktop` to `~/.local/share/applications/` and an icon under `~/.local/share/icons/hicolor/512x512/apps/`, then reopens Warden from the installed copy. It then appears in your application list and keeps itself updated.
+- **Just run** changes nothing on disk — no copy, entry or icon — and you are not asked again. Install later from **Help ▸ Add to Application List…**.
+
+Good to know:
+
+- Opening a downloaded AppImage while an installed copy exists opens the installed copy; if the file you opened is newer, Warden offers to update the installed copy first.
+- Updates download in the background. They are applied when you quit Warden, and — because a laptop that sleeps or loses power never quits cleanly — also at the next start, before the window opens. This works offline (it uses the download already on disk). If applying fails for any reason Warden opens the current version, and it does not try the same version again.
+- **Help ▸ Remove Yatfa Warden from This System…** deletes the installed copy, entry and icon that Warden created. An application-list entry or icon that already existed, or that you edited, is never overwritten and never removed. Your settings and chats (`~/.yatfa-warden/`) are kept.
+- Warden records what it created in `linux-install.json` in its app-data folder (`~/.config/Yatfa Warden/` or similar).
+
 ## Config
 
 Edit `~/.yatfa-warden/config.json`:

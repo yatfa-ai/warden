@@ -640,3 +640,61 @@ test('EFFECT — the renderer wiring that gives Select All and Cut their pane ef
     "the editable route must keep native Select All working in fields — the Settings constraint the role used to satisfy",
   );
 });
+
+// ---------------------------------------------------------------------------
+// Linux AppImage self-install items (WARDEN-2325)
+// ---------------------------------------------------------------------------
+function buildInstallMenu(platform, linuxInstall) {
+  const calls = [];
+  const template = buildMenuTemplate({
+    platform,
+    linuxInstall,
+    handlers: {
+      installToSystem: () => calls.push('installToSystem'),
+      removeFromSystem: () => calls.push('removeFromSystem'),
+      checkForUpdates: () => {},
+    },
+  });
+  const help = template.find((m) => m.label === 'Help');
+  return { calls, help, labels: flattenMenuItems(help.submenu).map((i) => i.label) };
+}
+
+test('linux: Help offers "Add to Application List…" only while it can install, and it is wired', () => {
+  const { help, calls, labels } = buildInstallMenu('linux', { canInstall: true, canRemove: false });
+  assert.ok(labels.includes('Add to Application List…'));
+  assert.ok(!labels.some((l) => /Remove Yatfa Warden/.test(l)));
+  flattenMenuItems(help.submenu).find((i) => i.label === 'Add to Application List…').click();
+  assert.deepEqual(calls, ['installToSystem']);
+});
+
+test('linux: Help offers Remove only once installed, and it is wired', () => {
+  const { help, calls, labels } = buildInstallMenu('linux', { canInstall: false, canRemove: true });
+  assert.ok(!labels.includes('Add to Application List…'));
+  flattenMenuItems(help.submenu).find((i) => /Remove Yatfa Warden from This System/.test(i.label)).click();
+  assert.deepEqual(calls, ['removeFromSystem']);
+});
+
+test('the install items never appear by default, or on any other platform', () => {
+  for (const platform of PLATFORMS) {
+    const none = buildInstallMenu(platform, undefined).labels;
+    assert.ok(!none.some((l) => /Application List|Remove Yatfa Warden/.test(l)), `${platform} default`);
+  }
+  for (const platform of ['darwin', 'win32']) {
+    const flagged = buildInstallMenu(platform, { canInstall: true, canRemove: true }).labels;
+    assert.ok(!flagged.some((l) => /Application List|Remove Yatfa Warden/.test(l)), `${platform} flagged`);
+  }
+});
+
+test('a flag without its handler renders no item (no dead entries)', () => {
+  const template = buildMenuTemplate({ platform: 'linux', linuxInstall: { canInstall: true, canRemove: true }, handlers: {} });
+  const labels = flattenMenuItems(template.find((m) => m.label === 'Help').submenu).map((i) => i.label);
+  assert.ok(!labels.some((l) => /Application List|Remove Yatfa Warden/.test(l)));
+});
+
+test('main.cjs wires both install items and the startup step', () => {
+  const main = readFileSync(new URL('../electron/main.cjs', import.meta.url), 'utf8');
+  assert.match(main, /installToSystem: \(\) => \{ void installToSystemFromMenu\(\); \}/);
+  assert.match(main, /removeFromSystem: \(\) => \{ void removeFromSystemFromMenu\(\); \}/);
+  assert.match(main, /linuxInstall: linuxInstallMenuState\(\)/);
+  assert.match(main, /if \(await runLinuxStartup\(\)\) return;/);
+});
