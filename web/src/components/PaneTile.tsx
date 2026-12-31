@@ -19,6 +19,7 @@ import { copySelectionToClipboard, copyTokenToClipboard, pasteIntoTerm } from '@
 import { shouldRouteNativeCutToTerminal, TERMINAL_SELECT_ALL_EVENT } from '@/lib/terminalEdit';
 import { hostKeyOf, attachEffectDeps, reconnectBumpPending, type PaneAttachPhase } from '@/lib/paneAttach';
 import { createFitScheduler, browserFitEnv, type FitScheduler } from '@/lib/paneFit';
+import { syncEmptyAltBufferCapacity } from '@/lib/altBufferCapacity';
 import { DEFAULT_TERMINAL_FONT_FAMILY, type TerminalCursorStyle, type Snippet } from '@/lib/storage';
 import {
   useSnippets,
@@ -516,7 +517,9 @@ export function PaneTile({ id, label, focused, maximized, hasNew, onClearNew, on
     // destroys its alternate-screen buffer — and then lands on the size the PTY
     // already has. The scheduler now answers that settle with a repaint nudge
     // instead of silence, so tmux repaints the pane it can see is unchanged.
-    term.onResize(() => fitScheduler.noteResize());
+    // The capacity sync must run while the alternate buffer is still empty, i.e. on
+    // the fit that precedes the first PTY output (see altBufferCapacity.ts).
+    term.onResize(() => { syncEmptyAltBufferCapacity(term); fitScheduler.noteResize(); });
     // WARDEN-285: copy-on-select. Registered once at mount; the handler reads the
     // latest pref from copyOnSelectRef so a Settings toggle applies live to this
     // already-open pane (gating at mount only would leave a stale handler after a
