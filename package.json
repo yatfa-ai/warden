@@ -1,6 +1,6 @@
 {
   "name": "warden",
-  "version": "0.1.132",
+  "version": "0.1.133",
   "description": "Yatfa Warden — dashboard for AI agent chats",
   "type": "module",
   "bin": {
